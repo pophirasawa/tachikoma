@@ -1,0 +1,114 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+    /* Dawn Light — "不知东方之既白" restrained monochrome craft */
+    --dawn-bg: #f6f6f7;
+    --dawn-surface: #ffffff;
+    --dawn-surface-2: #f1f1f4;
+    --dawn-surface-hover: #e9e9ee;
+    --dawn-border: rgba(17, 17, 19, 0.09);
+    --dawn-border-strong: rgba(17, 17, 19, 0.18);
+    --dawn-text: #111113;
+    --dawn-text-muted: #52525b;
+    --dawn-text-subtle: #71717a;
+    --dawn-ink: #111113;
+    --dawn-ink-fg: #fafafa;
+    --dawn-code-bg: #f4f4f6;
+    --dawn-shadow-sm: 0 1px 2px rgba(17, 17, 19, 0.04), 0 1px 1px rgba(17, 17, 19, 0.02);
+    --dawn-shadow-md: 0 8px 24px -6px rgba(17, 17, 19, 0.08), 0 2px 6px rgba(17, 17, 19, 0.04);
+    --dawn-accent: #2563eb;
+  }
+
+  html.dark {
+    color-scheme: dark;
+    /* Dawn Obsidian Dark — crisp luminance depth */
+    --dawn-bg: #09090b;
+    --dawn-surface: #111114;
+    --dawn-surface-2: #18181c;
+    --dawn-surface-hover: #202026;
+    --dawn-border: rgba(255, 255, 255, 0.085);
+    --dawn-border-strong: rgba(255, 255, 255, 0.17);
+    --dawn-text: #f4f4f6;
+    --dawn-text-muted: #a1a1aa;
+    --dawn-text-subtle: #71717a;
+    --dawn-ink: #fafafa;
+    --dawn-ink-fg: #09090b;
+    --dawn-code-bg: #0b0b0e;
+    --dawn-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45);
+    --dawn-shadow-md: 0 14px 36px -8px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.04);
+    --dawn-accent: #3b82f6;
+  }
+
+  html, body {
+    font-family: var(--font-sans);
+    background-color: var(--dawn-bg);
+    color: var(--dawn-text);
+    min-height: 100%;
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Utilities for DawnUI surfaces & mobile ergonomics */
+.dawn-surface {
+  background-color: var(--dawn-surface);
+  border: 1px solid var(--dawn-border);
+  box-shadow: var(--dawn-shadow-sm);
+}
+
+.dawn-surface-elevated {
+  background-color: var(--dawn-surface);
+  border: 1px solid var(--dawn-border-strong);
+  box-shadow: var(--dawn-shadow-md);
+}
+
+.dawn-surface-muted {
+  background-color: var(--dawn-surface-2);
+  border: 1px solid var(--dawn-border);
+}
+
+.dawn-code {
+  background-color: var(--dawn-code-bg);
+  border: 1px solid var(--dawn-border);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--dawn-border-strong);
+  border-radius: 9999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

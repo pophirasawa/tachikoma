@@ -1,0 +1,16 @@
+services:
+  tachikoma:
+    build: .
+    container_name: tachikoma-hub
+    restart: unless-stopped
+    # Strictly bind to host loopback only; expose privately via Tailscale Serve:
+    #   tailscale serve --bg --https=443 http://127.0.0.1:8765
+    ports:
+      - "127.0.0.1:8765:8765"
+    environment:
+      - TACHIKOMA_ADMIN_USER=${TACHIKOMA_ADMIN_USER:-admin}
+      - TACHIKOMA_ADMIN_PASS=${TACHIKOMA_ADMIN_PASS:?Set TACHIKOMA_ADMIN_PASS in .env}
+      - TACHIKOMA_SESSION_SECRET=${TACHIKOMA_SESSION_SECRET:?Set TACHIKOMA_SESSION_SECRET in .env}
+      - TACHIKOMA_PUBLIC_URL=${TACHIKOMA_PUBLIC_URL:-}
+    volumes:
+      - ./data:/data

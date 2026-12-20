@@ -1,0 +1,25 @@
+{
+  "name": "tachikoma",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tachikoma — Multi-machine AI coding agent collaboration hub with workspace isolation, Git-backed handoffs, fine-grained permissions, and sandboxed peer queries.",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@tachikoma/shared && npm run build --workspace=@tachikoma/web && npm run build --workspace=@tachikoma/server && npm run build --workspace=@tachikoma/responder",
+    "build:shared": "npm run build --workspace=@tachikoma/shared",
+    "build:server": "npm run build --workspace=@tachikoma/server",
+    "build:web": "npm run build --workspace=@tachikoma/web",
+    "build:responder": "npm run build --workspace=@tachikoma/responder",
+    "dev:server": "npm run dev --workspace=@tachikoma/server",
+    "dev:web": "npm run dev --workspace=@tachikoma/web",
+    "start": "npm run start --workspace=@tachikoma/server",
+    "pretest": "npm run build:shared && npm run build:responder",
+    "test": "npm run test --workspace=@tachikoma/server"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
