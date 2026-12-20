@@ -51,7 +51,11 @@ import { DiffViewer } from "../components/DiffViewer";
 import type { SpaceTab } from "../lib/routes";
 import { SpaceMembersPanel } from "../components/SpaceMembersPanel";
 import { SpaceAgentBoard } from "../components/SpaceAgentBoard";
-import { SpaceGitTreePanel, agentGitAccent } from "../components/SpaceGitTreePanel";
+import {
+  SpaceGitTreePanel,
+  agentGitAccent,
+  buildAgentAccentMap,
+} from "../components/SpaceGitTreePanel";
 import { SpaceInviteModal } from "../components/SpaceInviteModal";
 import { SpaceSearchModal, type SpaceSearchHit } from "../components/SpaceSearchModal";
 import {
@@ -700,6 +704,11 @@ export function SpaceDetailPage({
     ? detail.handoffs
     : detail.handoffs.filter((h) => h.status !== "archived");
   const archivedCount = detail.handoffs.filter((h) => h.status === "archived").length;
+  const agentAccentMap = buildAgentAccentMap([
+    ...detail.bindings.map((b) => b.agent_name),
+    ...detail.docs.map((d) => d.updated_by),
+    ...detail.git_log.map((c) => c.author),
+  ]);
 
   const taskStatusLabel = {
     open: t("space.taskOpen"),
@@ -1324,7 +1333,7 @@ export function SpaceDetailPage({
                             <span
                               className={cn(
                                 "size-1.5 shrink-0 rounded-full",
-                                agentGitAccent(d.updated_by).dotClass
+                                agentGitAccent(d.updated_by, agentAccentMap).dotClass
                               )}
                             />
                             <span className="truncate">@{d.updated_by}</span>
@@ -1377,16 +1386,11 @@ export function SpaceDetailPage({
                         {selectedDoc.title}
                       </h3>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--dawn-text-muted)]">
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold",
-                            agentGitAccent(selectedDoc.updated_by).pillClass
-                          )}
-                        >
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dawn-border)] bg-[var(--dawn-surface-2)] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[var(--dawn-text)]">
                           <span
                             className={cn(
                               "size-1.5 rounded-full",
-                              agentGitAccent(selectedDoc.updated_by).dotClass
+                              agentGitAccent(selectedDoc.updated_by, agentAccentMap).dotClass
                             )}
                           />
                           <span>
@@ -1508,7 +1512,7 @@ export function SpaceDetailPage({
 
                   <div className="max-h-[280px] overflow-y-auto overscroll-contain pr-1">
                     {docHistory.map((c, idx) => {
-                      const accent = agentGitAccent(c.author);
+                      const accent = agentGitAccent(c.author, agentAccentMap);
                       const isLatest = idx === 0;
                       const isOldest = idx === docHistory.length - 1;
                       const fileStat = c.files?.[0];
@@ -2113,6 +2117,7 @@ export function SpaceDetailPage({
           <SpaceGitTreePanel
             commits={detail.git_log}
             docs={detail.docs}
+            accentMap={agentAccentMap}
             onOpenDiff={openDiff}
             onOpenDoc={(docId) => {
               setSelectedDocId(docId);

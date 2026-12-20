@@ -25,36 +25,38 @@ export interface AgentAccent {
   dotClass: string;
 }
 
+// Strictly cool/identity hues — NEVER red/rose, green/emerald, or amber/orange,
+// which carry error/online/warning status semantics in DawnUI and Git diffs (+add/-del).
 const AGENT_PALETTE: AgentAccent[] = [
   {
     hex: "#3b82f6",
-    pillClass: "border-blue-500/35 bg-blue-500/10 text-blue-700 dark:text-blue-300",
+    pillClass: "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300",
     dotClass: "bg-blue-500",
   },
   {
-    hex: "#10b981",
-    pillClass: "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-    dotClass: "bg-emerald-500",
-  },
-  {
     hex: "#8b5cf6",
-    pillClass: "border-violet-500/35 bg-violet-500/10 text-violet-700 dark:text-violet-300",
+    pillClass: "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300",
     dotClass: "bg-violet-500",
   },
   {
     hex: "#06b6d4",
-    pillClass: "border-cyan-500/35 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300",
+    pillClass: "border-cyan-500/30 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300",
     dotClass: "bg-cyan-500",
   },
   {
-    hex: "#f43f5e",
-    pillClass: "border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300",
-    dotClass: "bg-rose-500",
+    hex: "#6366f1",
+    pillClass: "border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
+    dotClass: "bg-indigo-500",
   },
   {
-    hex: "#f97316",
-    pillClass: "border-orange-500/35 bg-orange-500/10 text-orange-700 dark:text-orange-300",
-    dotClass: "bg-orange-500",
+    hex: "#14b8a6",
+    pillClass: "border-teal-500/30 bg-teal-500/10 text-teal-700 dark:text-teal-300",
+    dotClass: "bg-teal-500",
+  },
+  {
+    hex: "#d946ef",
+    pillClass: "border-fuchsia-500/30 bg-fuchsia-500/10 text-fuchsia-700 dark:text-fuchsia-300",
+    dotClass: "bg-fuchsia-500",
   },
 ];
 
@@ -65,14 +67,30 @@ const SYSTEM_ACCENT: AgentAccent = {
 };
 
 const ADMIN_ACCENT: AgentAccent = {
-  hex: "#d97706",
-  pillClass: "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  dotClass: "bg-amber-500",
+  hex: "#64748b",
+  pillClass: "border-slate-500/30 bg-slate-500/10 text-slate-700 dark:text-slate-300",
+  dotClass: "bg-slate-500",
 };
 
-export function agentGitAccent(author: string): AgentAccent {
+export function buildAgentAccentMap(authors: Iterable<string>): Map<string, AgentAccent> {
+  const unique = [...new Set(authors)]
+    .filter((a) => Boolean(a) && a !== "Tachikoma Hub" && a !== "admin")
+    .sort((a, b) => a.localeCompare(b));
+  const map = new Map<string, AgentAccent>();
+  unique.forEach((author, idx) => {
+    map.set(author, AGENT_PALETTE[idx % AGENT_PALETTE.length]!);
+  });
+  return map;
+}
+
+export function agentGitAccent(
+  author: string,
+  accentMap?: ReadonlyMap<string, AgentAccent>
+): AgentAccent {
   if (!author || author === "Tachikoma Hub") return SYSTEM_ACCENT;
   if (author === "admin") return ADMIN_ACCENT;
+  const mapped = accentMap?.get(author);
+  if (mapped) return mapped;
   let h = 2166136261;
   for (let i = 0; i < author.length; i++) {
     h ^= author.charCodeAt(i);
@@ -116,11 +134,13 @@ function cleanDisplayPath(relPath: string): { kind: "doc" | "handoff" | "other";
 export function SpaceGitTreePanel({
   commits,
   docs,
+  accentMap: externalAccentMap,
   onOpenDiff,
   onOpenDoc,
 }: {
   commits: GitCommitInfo[];
   docs: DocItem[];
+  accentMap?: ReadonlyMap<string, AgentAccent>;
   onOpenDiff: (hash: string, title: string, relPath?: string) => void;
   onOpenDoc: (docId: number) => void;
 }) {
@@ -128,6 +148,16 @@ export function SpaceGitTreePanel({
   const zh = lang === "zh";
   const [scope, setScope] = useState<TreeScope>("all");
   const [authorFilter, setAuthorFilter] = useState<string>("");
+
+  const accentMap = useMemo(
+    () =>
+      externalAccentMap ??
+      buildAgentAccentMap([
+        ...commits.map((c) => c.author),
+        ...docs.map((d) => d.updated_by),
+      ]),
+    [externalAccentMap, commits, docs]
+  );
 
   const docsByRelPath = useMemo(() => {
     const map = new Map<string, DocItem>();
@@ -150,9 +180,9 @@ export function SpaceGitTreePanel({
       author,
       count,
       isSystem: author === "Tachikoma Hub",
-      accent: agentGitAccent(author),
+      accent: agentGitAccent(author, accentMap),
     }));
-  }, [commits]);
+  }, [commits, accentMap]);
 
   // Assign lane 0 to main trunk / system, lanes 1..4 to the top active agents
   const laneMap = useMemo(() => {
@@ -287,7 +317,7 @@ export function SpaceGitTreePanel({
             const isFirst = idx === 0;
             const isLast = idx === filteredCommits.length - 1;
             const isHead = Boolean(c.refs?.some((r) => r.includes("HEAD")));
-            const accent = agentGitAccent(c.author);
+            const accent = agentGitAccent(c.author, accentMap);
             const lane = laneMap.map.get(c.author) ?? 0;
             const nodeX = trunkX + lane * laneSpacing;
             const kindLabel = describeCommitKind(c, zh);
