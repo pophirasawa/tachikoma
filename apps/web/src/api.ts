@@ -196,12 +196,22 @@ export interface AuditLogItem {
   created_at: string;
 }
 
+export interface GitCommitFileChange {
+  path: string;
+  status: "A" | "M" | "D";
+  additions: number;
+  deletions: number;
+}
+
 export interface GitCommitInfo {
   hash: string;
   short_hash: string;
   author: string;
   date: string;
   subject: string;
+  parents?: string[];
+  refs?: string[];
+  files?: GitCommitFileChange[];
 }
 
 export interface PairingRequestItem {

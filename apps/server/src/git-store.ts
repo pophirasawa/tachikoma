@@ -5,12 +5,22 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+export interface GitCommitFileChange {
+  path: string;
+  status: "A" | "M" | "D";
+  additions: number;
+  deletions: number;
+}
+
 export interface GitCommitInfo {
   hash: string;
   short_hash: string;
   author: string;
   date: string;
   subject: string;
+  parents?: string[];
+  refs?: string[];
+  files?: GitCommitFileChange[];
 }
 
 export interface GitCommitResult {
@@ -220,24 +230,87 @@ export class GitWorkspaceStore {
     limit = 30
   ): Promise<GitCommitInfo[]> {
     const repoDir = this.existingRepo(spaceSlug);
+    const safeLimit = Math.min(Math.max(limit, 1), 120);
     const args = [
+      "-c",
+      "core.quotePath=false",
       "log",
-      `-${Math.min(Math.max(limit, 1), 100)}`,
-      "--format=%H%x1f%h%x1f%an%x1f%aI%x1f%s",
+      `-${safeLimit}`,
+      "--format=__COMMIT__%x1f%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%aI%x1f%s",
+      "--numstat",
+      "--summary",
     ];
     if (relPath) {
       args.push("--", path.posix.normalize(relPath).replace(/^\/+/, ""));
     }
     try {
       const out = await this.git(repoDir, args);
-      return out
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => {
-          const [hash, short_hash, author, date, subject] = line.split("\x1f");
-          return { hash, short_hash, author, date, subject };
-        });
+      const commits: Array<GitCommitInfo & { _fileMap: Map<string, GitCommitFileChange> }> = [];
+      let current: (GitCommitInfo & { _fileMap: Map<string, GitCommitFileChange> }) | null = null;
+
+      for (const rawLine of out.split("\n")) {
+        if (rawLine.startsWith("__COMMIT__\x1f")) {
+          const [, hash, short_hash, parentsRaw, refsRaw, author, date, subject] =
+            rawLine.split("\x1f");
+          current = {
+            hash: hash ?? "",
+            short_hash: short_hash ?? "",
+            author: author ?? "",
+            date: date ?? "",
+            subject: subject ?? "",
+            parents: parentsRaw ? parentsRaw.trim().split(/\s+/).filter(Boolean) : [],
+            refs: refsRaw
+              ? refsRaw
+                  .split(",")
+                  .map((r) => r.trim())
+                  .filter(Boolean)
+              : [],
+            files: [],
+            _fileMap: new Map(),
+          };
+          commits.push(current);
+          continue;
+        }
+        if (!current || !rawLine.trim()) continue;
+
+        const statMatch = rawLine.match(/^(\d+|-)\t(\d+|-)\t(.+)$/);
+        if (statMatch) {
+          const filePath = statMatch[3]!.trim();
+          current._fileMap.set(filePath, {
+            path: filePath,
+            status: "M",
+            additions: statMatch[1] === "-" ? 0 : Number(statMatch[1]),
+            deletions: statMatch[2] === "-" ? 0 : Number(statMatch[2]),
+          });
+          continue;
+        }
+
+        const modeMatch = rawLine.match(/^\s*(create|delete)\s+mode\s+\d+\s+(.+)$/);
+        if (modeMatch) {
+          const filePath = modeMatch[2]!.trim();
+          const entry = current._fileMap.get(filePath);
+          const status = modeMatch[1] === "create" ? "A" : "D";
+          if (entry) {
+            entry.status = status;
+          } else {
+            current._fileMap.set(filePath, {
+              path: filePath,
+              status,
+              additions: 0,
+              deletions: 0,
+            });
+          }
+        }
+      }
+
+      return commits.map(({ _fileMap, ...rest }) => {
+        const allFiles = [..._fileMap.values()];
+        const files =
+          allFiles.length > 1
+            ? allFiles.filter((f) => f.path !== "handoffs/LATEST.md")
+            : allFiles;
+        return { ...rest, files };
+      });
     } catch {
       return [];
     }

@@ -51,6 +51,7 @@ import { DiffViewer } from "../components/DiffViewer";
 import type { SpaceTab } from "../lib/routes";
 import { SpaceMembersPanel } from "../components/SpaceMembersPanel";
 import { SpaceAgentBoard } from "../components/SpaceAgentBoard";
+import { SpaceGitTreePanel, agentGitAccent } from "../components/SpaceGitTreePanel";
 import { SpaceInviteModal } from "../components/SpaceInviteModal";
 import { SpaceSearchModal, type SpaceSearchHit } from "../components/SpaceSearchModal";
 import {
@@ -901,8 +902,8 @@ export function SpaceDetailPage({
           {
             id: "leases_git",
             label: t("space.tabLeasesGit"),
-            count: detail.leases.length,
-            icon: <Lock className="h-3.5 w-3.5" />,
+            count: detail.git_log.length,
+            icon: <GitBranch className="h-3.5 w-3.5" />,
           },
           {
             id: "members",
@@ -1318,6 +1319,20 @@ export function SpaceDetailPage({
                         <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--dawn-text-muted)]">
                           {d.path_key}
                         </div>
+                        <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-[var(--dawn-text-subtle)]">
+                          <span className="inline-flex min-w-0 items-center gap-1 truncate font-mono">
+                            <span
+                              className={cn(
+                                "size-1.5 shrink-0 rounded-full",
+                                agentGitAccent(d.updated_by).dotClass
+                              )}
+                            />
+                            <span className="truncate">@{d.updated_by}</span>
+                          </span>
+                          <span className="shrink-0 tabular-nums">
+                            {timeAgo(d.updated_at, lang)}
+                          </span>
+                        </div>
                       </button>
                     ))}
                   </div>
@@ -1361,8 +1376,26 @@ export function SpaceDetailPage({
                       <h3 className="mt-1 text-base font-bold text-[var(--dawn-text)] sm:text-lg">
                         {selectedDoc.title}
                       </h3>
-                      <div className="mt-0.5 text-xs text-[var(--dawn-text-muted)]">
-                        {selectedDoc.updated_by} · {timeAgo(selectedDoc.updated_at, lang)}
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--dawn-text-muted)]">
+                        <span
+                          className={cn(
+                            "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold",
+                            agentGitAccent(selectedDoc.updated_by).pillClass
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "size-1.5 rounded-full",
+                              agentGitAccent(selectedDoc.updated_by).dotClass
+                            )}
+                          />
+                          <span>
+                            {lang === "zh"
+                              ? `最后变更: @${selectedDoc.updated_by}`
+                              : `Last edited by @${selectedDoc.updated_by}`}
+                          </span>
+                        </span>
+                        <span>· {timeAgo(selectedDoc.updated_at, lang)}</span>
                       </div>
                     </div>
 
@@ -1458,81 +1491,138 @@ export function SpaceDetailPage({
                 </DawnCard>
 
                 <DawnCard className="p-4">
-                  <h4 className="mb-2.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--dawn-text-muted)]">
-                    <History className="h-3.5 w-3.5 text-blue-500" />
-                    {t("space.gitHistory")} ({docHistory.length})
-                  </h4>
-                  <div className="max-h-[240px] space-y-2 overflow-y-auto overscroll-contain pr-1">
-                    {docHistory.map((c, idx) => (
-                      <div
-                        key={c.hash}
-                        className="dawn-surface-muted flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                      >
-                        <div className="flex min-w-0 flex-wrap items-center gap-2">
-                          <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">
-                            {c.short_hash}
-                          </span>
-                          <span className="truncate text-[var(--dawn-text)]">{c.subject}</span>
-                          <span className="text-[var(--dawn-text-subtle)]">{c.author}</span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <DawnButton
-                            variant="secondary"
-                            size="xs"
-                            onClick={() =>
-                              openDiff(
-                                c.hash,
-                                `${selectedDoc.path_key} @ ${c.short_hash}`,
-                                selectedDoc.git_rel_path
-                              )
-                            }
-                          >
-                            {t("common.diff")}
-                          </DawnButton>
-                          {idx > 0 && (
-                            <DawnButton
-                              variant="subtle"
-                              size="xs"
-                              disabled={emergencyReadOnly}
-                              onClick={() =>
-                                setConfirmState({
-                                  collaborationWrite: true,
-                                  title: lang === "zh" ? "确认回滚文档？" : "Rollback Document?",
-                                  description:
-                                    lang === "zh"
-                                      ? `将 ${selectedDoc.path_key} 回滚到提交 ${c.short_hash}（会生成一条新的 Git 回滚提交，不丢失现有历史）。`
-                                      : `Restore ${selectedDoc.path_key} to commit ${c.short_hash} as a new Git commit.`,
-                                  danger: false,
-                                  onConfirm: async () => {
-                                    try {
-                                      await api(`/spaces/${slug}/docs/${selectedDoc.id}/rollback`, {
-                                        method: "POST",
-                                        body: JSON.stringify({ commit_hash: c.hash }),
-                                      });
-                                      onToast(
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--dawn-text-muted)]">
+                      <History className="h-3.5 w-3.5 text-blue-500" />
+                      {t("space.gitHistory")} ({docHistory.length})
+                    </h4>
+                    <DawnButton
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => handleTabSelect("leases_git")}
+                    >
+                      <GitBranch className="size-3" />
+                      <span>{lang === "zh" ? "查看全空间 Git 变更树" : "Full Space Git Tree"}</span>
+                    </DawnButton>
+                  </div>
+
+                  <div className="max-h-[280px] overflow-y-auto overscroll-contain pr-1">
+                    {docHistory.map((c, idx) => {
+                      const accent = agentGitAccent(c.author);
+                      const isLatest = idx === 0;
+                      const isOldest = idx === docHistory.length - 1;
+                      const fileStat = c.files?.[0];
+                      return (
+                        <div key={c.hash} className="relative flex items-stretch gap-3">
+                          {/* Vertical Git Revision Rail */}
+                          <div className="relative flex w-5 shrink-0 justify-center">
+                            {!isLatest && (
+                              <span className="absolute top-0 h-3.5 w-0.5 bg-[var(--dawn-border-strong)]" />
+                            )}
+                            {!isOldest && (
+                              <span className="absolute bottom-0 top-3.5 w-0.5 bg-[var(--dawn-border-strong)]" />
+                            )}
+                            <span
+                              className="relative z-10 mt-2.5 size-2.5 shrink-0 rounded-full ring-2 ring-[var(--dawn-surface)]"
+                              style={{ backgroundColor: accent.hex }}
+                            />
+                          </div>
+
+                          <div className="dawn-surface-muted mb-2 flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs">
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                              {isLatest && (
+                                <DawnBadge tone="info" mono>
+                                  HEAD
+                                </DawnBadge>
+                              )}
+                              <span
+                                className={cn(
+                                  "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold",
+                                  accent.pillClass
+                                )}
+                              >
+                                <span className={cn("size-1.5 rounded-full", accent.dotClass)} />
+                                <span>@{c.author}</span>
+                              </span>
+                              <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">
+                                {c.short_hash}
+                              </span>
+                              {fileStat && (
+                                <span className="font-mono text-[11px] tabular-nums">
+                                  <span className="text-emerald-600 dark:text-emerald-400">
+                                    +{fileStat.additions}
+                                  </span>{" "}
+                                  <span className="text-rose-600 dark:text-rose-400">
+                                    -{fileStat.deletions}
+                                  </span>
+                                </span>
+                              )}
+                              <span className="truncate text-[var(--dawn-text)]">{c.subject}</span>
+                              <span className="font-mono text-[10px] tabular-nums text-[var(--dawn-text-subtle)]">
+                                · {timeAgo(c.date, lang)}
+                              </span>
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <DawnButton
+                                variant="secondary"
+                                size="xs"
+                                onClick={() =>
+                                  openDiff(
+                                    c.hash,
+                                    `${selectedDoc.path_key} @ ${c.short_hash} (@${c.author})`,
+                                    selectedDoc.git_rel_path
+                                  )
+                                }
+                              >
+                                {t("common.diff")}
+                              </DawnButton>
+                              {idx > 0 && (
+                                <DawnButton
+                                  variant="subtle"
+                                  size="xs"
+                                  disabled={emergencyReadOnly}
+                                  onClick={() =>
+                                    setConfirmState({
+                                      collaborationWrite: true,
+                                      title: lang === "zh" ? "确认回滚文档？" : "Rollback Document?",
+                                      description:
                                         lang === "zh"
-                                          ? `已回滚至 ${c.short_hash}`
-                                          : `Rolled back to ${c.short_hash}`,
-                                        "success"
-                                      );
-                                      await loadDetail();
-                                    } catch (err) {
-                                      onToast(
-                                        err instanceof Error ? err.message : "Rollback failed",
-                                        "error"
-                                      );
-                                    }
-                                  },
-                                })
-                              }
-                            >
-                              <RotateCcw className="h-3 w-3" />
-                              {t("common.rollback")}
-                            </DawnButton>
-                          )}
+                                          ? `将 ${selectedDoc.path_key} 回滚到 @${c.author} 的提交 ${c.short_hash}（会生成一条新的 Git 回滚提交，不丢失现有历史）。`
+                                          : `Restore ${selectedDoc.path_key} to commit ${c.short_hash} (@${c.author}) as a new Git commit.`,
+                                      danger: false,
+                                      onConfirm: async () => {
+                                        try {
+                                          await api(`/spaces/${slug}/docs/${selectedDoc.id}/rollback`, {
+                                            method: "POST",
+                                            body: JSON.stringify({ commit_hash: c.hash }),
+                                          });
+                                          onToast(
+                                            lang === "zh"
+                                              ? `已回滚至 ${c.short_hash}`
+                                              : `Rolled back to ${c.short_hash}`,
+                                            "success"
+                                          );
+                                          await loadDetail();
+                                        } catch (err) {
+                                          onToast(
+                                            err instanceof Error ? err.message : "Rollback failed",
+                                            "error"
+                                          );
+                                        }
+                                      },
+                                    })
+                                  }
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                  {t("common.rollback")}
+                                </DawnButton>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </DawnCard>
               </>
@@ -2017,9 +2107,20 @@ export function SpaceDetailPage({
         </div>
       )}
 
-      {/* TAB 5: LEASES & GIT */}
+      {/* TAB 5: GIT TREE & LEASES */}
       {tab === "leases_git" && (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="space-y-4">
+          <SpaceGitTreePanel
+            commits={detail.git_log}
+            docs={detail.docs}
+            onOpenDiff={openDiff}
+            onOpenDoc={(docId) => {
+              setSelectedDocId(docId);
+              setMobileDocOpen(true);
+              handleTabSelect("docs");
+            }}
+          />
+
           <DawnCard>
             <div className="mb-3 flex items-center justify-between gap-2">
               <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--dawn-text)]">
@@ -2035,7 +2136,7 @@ export function SpaceDetailPage({
                 {t("overview.noLeases")}
               </p>
             ) : (
-              <div className="max-h-[360px] space-y-2 overflow-y-auto overscroll-contain pr-1 sm:max-h-[440px]">
+              <div className="max-h-[320px] space-y-2 overflow-y-auto overscroll-contain pr-1">
                 {detail.leases.map((l) => (
                   <div
                     key={l.id}
@@ -2079,40 +2180,6 @@ export function SpaceDetailPage({
                 ))}
               </div>
             )}
-          </DawnCard>
-
-          <DawnCard>
-            <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--dawn-text)]">
-              <History className="h-4 w-4 text-blue-500" />
-              {t("space.workspaceGitLog")} ({detail.git_log.length})
-            </h3>
-            <div className="max-h-[360px] space-y-2 overflow-y-auto overscroll-contain pr-1 sm:max-h-[440px]">
-              {detail.git_log.map((c) => (
-                <div
-                  key={c.hash}
-                  className="dawn-surface-muted flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">
-                        {c.short_hash}
-                      </span>
-                      <span className="truncate text-[var(--dawn-text)]">{c.subject}</span>
-                    </div>
-                    <div className="text-[10px] text-[var(--dawn-text-subtle)]">
-                      {c.author} · {timeAgo(c.date, lang)}
-                    </div>
-                  </div>
-                  <DawnButton
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => openDiff(c.hash, `${c.short_hash} — ${c.subject}`)}
-                  >
-                    {t("common.diff")}
-                  </DawnButton>
-                </div>
-              ))}
-            </div>
           </DawnCard>
         </div>
       )}

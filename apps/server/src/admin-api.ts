@@ -1082,7 +1082,7 @@ export function createAdminRouter(
          WHERE space_id = ? AND revoked_at IS NULL AND expires_at > ? AND used_count < max_uses`
       ).get(space.id, now);
       const allAgents = listAgents();
-      const gitLog = await services.git.getFileLog(space.slug, undefined, 40);
+      const gitLog = await services.git.getFileLog(space.slug, undefined, 80);
       const onlineResponders = services.responderHub.getOnlineResponders(space.slug);
 
       res.json({

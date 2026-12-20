@@ -944,3 +944,87 @@ test("list_peers exposes peer interaction capabilities, module docs, tasks, and 
   assert.equal(peerEntry.active_tasks[0]?.slug, "mount-demo");
   assert.deepEqual(peerEntry.active_leases, ["src/pages/**"]);
 });
+
+test("workspace git tree log tracks per-agent authorship, parents, HEAD refs, and A/M/D file stats", async (t) => {
+  const { api, caller, receiver, tool, grantDev } = await hub(t);
+  await grantDev(caller.agent.id);
+  await grantDev(receiver.agent.id);
+
+  // 1. Caller creates a Blackboard doc
+  const created = await tool<{ id: number; path_key: string }>(caller.token, "put_doc", {
+    path_key: "homepage/integration-guide.md",
+    doc_type: "spec",
+    title: "主页接入规范 v1",
+    content_md: "# 规范\n第一行\n第二行\n",
+  });
+
+  // 2. Receiver modifies the same doc
+  await tool(receiver.token, "put_doc", {
+    path_key: "homepage/integration-guide.md",
+    doc_type: "spec",
+    title: "主页接入规范 v2",
+    content_md: "# 规范 v2\n第一行（已更新）\n第二行\n新增第三行\n",
+  });
+
+  // 3. Caller also publishes a handoff (ensuring LATEST.md duplicate is filtered out)
+  await tool(caller.token, "create_handoff", {
+    ...handoff,
+    title: "完成主页卡片草稿",
+  });
+
+  // 4. Admin deletes a temporary doc to exercise 'D' status
+  const tempRes = await api<{ doc: { id: number } }>("/spaces/alpha/docs", "POST", {
+    path_key: "temp/obsolete.md",
+    doc_type: "note",
+    title: "临时草稿",
+    content_md: "待清理内容\n",
+  });
+  await api(`/spaces/alpha/docs/${tempRes.doc.id}`, "DELETE");
+
+  const detail = await api<{
+    git_log: Array<{
+      hash: string;
+      author: string;
+      subject: string;
+      parents?: string[];
+      refs?: string[];
+      files?: Array<{ path: string; status: "A" | "M" | "D"; additions: number; deletions: number }>;
+    }>;
+  }>("/spaces/alpha/detail");
+
+  assert.ok(detail.git_log.length >= 5);
+
+  // Top commit is HEAD -> main and records deletion 'D'
+  const headCommit = detail.git_log[0]!;
+  assert.ok(headCommit.refs?.some((r) => r.includes("HEAD")));
+  assert.equal(headCommit.parents?.length, 1);
+  assert.equal(headCommit.files?.[0]?.path, "docs/temp/obsolete.md");
+  assert.equal(headCommit.files?.[0]?.status, "D");
+  assert.ok((headCommit.files?.[0]?.deletions ?? 0) >= 1);
+
+  // Handoff commit filters out duplicate handoffs/LATEST.md
+  const handoffCommit = detail.git_log.find((c) => c.subject.startsWith("handoff:"));
+  assert.ok(handoffCommit);
+  assert.equal(handoffCommit.author, caller.agent.name);
+  assert.equal(handoffCommit.files?.length, 1);
+  assert.equal(handoffCommit.files?.[0]?.path === "handoffs/LATEST.md", false);
+
+  // Per-doc revision tree accurately attributes receiver (v2 'M') and caller (v1 'A')
+  const docHistory = await api<{
+    commits: Array<{
+      author: string;
+      files?: Array<{ path: string; status: "A" | "M" | "D"; additions: number; deletions: number }>;
+    }>;
+  }>(`/spaces/alpha/docs/${created.id}/history`);
+
+  assert.equal(docHistory.commits.length, 2);
+  assert.equal(docHistory.commits[0]?.author, receiver.agent.name);
+  assert.equal(docHistory.commits[0]?.files?.[0]?.path, "docs/homepage/integration-guide.md");
+  assert.equal(docHistory.commits[0]?.files?.[0]?.status, "M");
+  assert.ok((docHistory.commits[0]?.files?.[0]?.additions ?? 0) >= 2);
+
+  assert.equal(docHistory.commits[1]?.author, caller.agent.name);
+  assert.equal(docHistory.commits[1]?.files?.[0]?.path, "docs/homepage/integration-guide.md");
+  assert.equal(docHistory.commits[1]?.files?.[0]?.status, "A");
+  assert.ok((docHistory.commits[1]?.files?.[0]?.additions ?? 0) >= 3);
+});
