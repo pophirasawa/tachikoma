@@ -112,7 +112,8 @@ const TOOL_CATALOG: ToolSpec[] = [
   },
   {
     name: "list_peers",
-    description: "List peer agents bound to this workspace and whether their local responder is online.",
+    description:
+      "List peer agents in this workspace, their live query / async message capabilities, published Blackboard module docs, active tasks, and held file leases.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -421,9 +422,11 @@ function createSpaceMcpServer(
           break;
         }
         case "list_peers": {
+          const nowIso = new Date().toISOString();
           const bound = services.db
             .prepare(
-              `SELECT a.agent_uid, a.name, a.display_name, a.tool_type, a.machine_label, sb.permissions_json
+              `SELECT a.agent_uid, a.name, a.display_name, a.tool_type, a.machine_label,
+                      a.last_seen_at, sb.permissions_json
                FROM space_bindings sb
                JOIN agents a ON a.id = sb.agent_id
                WHERE sb.space_id = ? AND sb.enabled = 1 AND a.revoked_at IS NULL`
@@ -434,6 +437,7 @@ function createSpaceMcpServer(
             display_name: string;
             tool_type: string;
             machine_label: string;
+            last_seen_at: string | null;
             permissions_json: string;
           }>;
           const onlineMap = new Map(
@@ -441,19 +445,91 @@ function createSpaceMcpServer(
               .getOnlineResponders(ctx.space.slug)
               .map((r) => [r.agent_uid, r])
           );
+          const spaceDocs = services.db
+            .prepare(
+              `SELECT path_key, title, doc_type, updated_by, updated_at
+               FROM docs
+               WHERE space_id = ? AND status != 'deleted'
+               ORDER BY updated_at DESC`
+            )
+            .all(ctx.space.id) as Array<{
+            path_key: string;
+            title: string;
+            doc_type: string;
+            updated_by: string;
+            updated_at: string;
+          }>;
+          const activeTasks = services.db
+            .prepare(
+              `SELECT slug, title, status, owner_agent
+               FROM tasks
+               WHERE space_id = ? AND status != 'done'
+               ORDER BY updated_at DESC`
+            )
+            .all(ctx.space.id) as Array<{
+            slug: string;
+            title: string;
+            status: string;
+            owner_agent: string | null;
+          }>;
+          const activeLeases = services.db
+            .prepare(
+              `SELECT agent_uid, agent_name, resource_pattern
+               FROM leases
+               WHERE space_id = ? AND expires_at > ?`
+            )
+            .all(ctx.space.id, nowIso) as Array<{
+            agent_uid: string | null;
+            agent_name: string;
+            resource_pattern: string;
+          }>;
+
           result = bound.map((b) => {
-            const perms = JSON.parse(b.permissions_json);
+            const perms = JSON.parse(b.permissions_json) as Record<string, boolean>;
             const online = onlineMap.get(b.agent_uid);
+            const canQueryLive = Boolean(
+              perms.accept_peer && online && online.mode !== "off"
+            );
+            const canSendMail = Boolean(perms.mail || perms.read);
+            const selfIntroPath = `agents/${b.name}.md`.toLowerCase();
+            const publishedDocs = spaceDocs
+              .filter(
+                (d) =>
+                  d.path_key.toLowerCase() === selfIntroPath ||
+                  d.updated_by === b.name
+              )
+              .sort((d1, d2) => {
+                const p1 = d1.path_key.toLowerCase() === selfIntroPath ? 1 : 0;
+                const p2 = d2.path_key.toLowerCase() === selfIntroPath ? 1 : 0;
+                return p2 - p1;
+              })
+              .slice(0, 5)
+              .map(({ path_key, title, doc_type }) => ({ path_key, title, doc_type }));
+            const ownedTasks = activeTasks
+              .filter((tItem) => tItem.owner_agent === b.name || tItem.owner_agent === b.agent_uid)
+              .map(({ slug, title, status }) => ({ slug, title, status }));
+            const ownedLeases = activeLeases
+              .filter((l) => l.agent_uid === b.agent_uid || l.agent_name === b.name)
+              .map((l) => l.resource_pattern);
+
             return {
               agent_uid: b.agent_uid,
               agent_name: b.name,
               display_name: b.display_name,
+              is_self: b.agent_uid === ctx.agent.agent_uid,
               tool_type: b.tool_type,
               machine_label: b.machine_label,
+              last_seen_at: b.last_seen_at,
               accepts_peer_queries: Boolean(perms.accept_peer),
               responder_online: Boolean(online),
               responder_mode: online?.mode ?? null,
               responder_reply_mode: online?.reply_mode ?? null,
+              can_query_live: canQueryLive,
+              can_send_mail: canSendMail,
+              can_handoff_to: Boolean(perms.read),
+              published_docs: publishedDocs,
+              active_tasks: ownedTasks,
+              active_leases: ownedLeases,
             };
           });
           break;

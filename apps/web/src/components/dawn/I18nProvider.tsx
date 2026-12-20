@@ -88,6 +88,7 @@ const MESSAGES = {
 
     "space.pushBackup": "推送备份",
     "space.newHandoff": "手动补录",
+    "space.tabBoard": "Agent 看板",
     "space.tabMembers": "成员与权限",
     "space.tabHandoffs": "交接记录",
     "space.tabDocs": "黑板文档",
@@ -287,6 +288,7 @@ const MESSAGES = {
 
     "space.pushBackup": "Push Backup",
     "space.newHandoff": "Manual Entry",
+    "space.tabBoard": "Agent Board",
     "space.tabMembers": "Members & Access",
     "space.tabHandoffs": "Handoffs",
     "space.tabDocs": "Blackboard",

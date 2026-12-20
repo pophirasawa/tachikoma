@@ -24,6 +24,7 @@ test("member routes accept direct and legacy links and omit the obsolete setup p
   assert.deepEqual(parseHash("#/setup?agent=bot"), { page: "agents" });
   assert.equal(toHash(parseHash("#/space/alpha/invalid")), "#/space/alpha");
   assert.equal(toHash(parseHash("#/space/alpha/comms")), "#/space/alpha/comms");
+  assert.equal(toHash(parseHash("#/space/alpha/board")), "#/space/alpha/board");
 });
 
 test("member roles create once and preserve paused state and revisions when edited", async (t) => {

@@ -1,4 +1,4 @@
-const spaceTabs = ["handoffs", "docs", "tasks", "comms", "leases_git", "members"] as const;
+const spaceTabs = ["docs", "board", "handoffs", "tasks", "comms", "leases_git", "members"] as const;
 export type SpaceTab = (typeof spaceTabs)[number];
 
 export type RouteView =

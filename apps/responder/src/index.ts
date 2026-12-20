@@ -1441,6 +1441,8 @@ async function main() {
     await runSyncDocsCommand(flags);
   } else if (cmd === "brief") {
     await callSpaceMcpTool(flags, "get_workspace_brief", {});
+  } else if (cmd === "peers" || cmd === "list-peers") {
+    await callSpaceMcpTool(flags, "list_peers", {});
   } else if (cmd === "list-docs") {
     await callSpaceMcpTool(flags, "list_docs", flags.type ? { doc_type: flags.type } : {});
   } else if (cmd === "get-doc") {
@@ -1510,6 +1512,7 @@ Commands:
   tachikoma-responder stop   [--agent <name> | --policy <file> | --all]
 
   tachikoma-responder brief     [--agent <name>]
+  tachikoma-responder peers     [--agent <name>]
   tachikoma-responder list-docs [--agent <name>]
   tachikoma-responder get-doc   [--agent <name>] --path <path_key>
   tachikoma-responder put-doc   [--agent <name>] --path <path_key> --title <title> [--type spec] (--file <md> | --content <md>)

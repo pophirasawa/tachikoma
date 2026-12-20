@@ -896,3 +896,51 @@ test("space onboarding prompts encrypt tokens at rest, isolate tokens per space,
   });
   assert.equal(newJoin.status, 201);
 });
+
+test("list_peers exposes peer interaction capabilities, module docs, tasks, and leases for agent discovery", async (t) => {
+  const { caller, receiver, connect, tool, grantDev } = await hub(t);
+  await grantDev(caller.agent.id);
+  await grantDev(receiver.agent.id);
+  await connect("web_approve");
+
+  await tool(receiver.token, "put_doc", {
+    path_key: `agents/${receiver.agent.name}.md`,
+    doc_type: "spec",
+    title: "Receiver Module Guide",
+    content_md: "Owns homepage routing and static cards.",
+  });
+  await tool(receiver.token, "upsert_task", {
+    slug: "mount-demo",
+    title: "Mount Tachikoma Card",
+    status: "in_progress",
+    owner_agent: receiver.agent.agent_uid,
+  });
+  await tool(receiver.token, "claim_lease", {
+    resource_patterns: ["src/pages/**"],
+  });
+
+  const peers = await tool<
+    Array<{
+      agent_uid: string;
+      agent_name: string;
+      is_self: boolean;
+      can_query_live: boolean;
+      can_send_mail: boolean;
+      published_docs: Array<{ path_key: string; title: string }>;
+      active_tasks: Array<{ slug: string }>;
+      active_leases: string[];
+    }>
+  >(caller.token, "list_peers");
+
+  const selfEntry = peers.find((p) => p.agent_uid === caller.agent.agent_uid)!;
+  assert.equal(selfEntry.is_self, true);
+  assert.equal(selfEntry.can_query_live, false);
+
+  const peerEntry = peers.find((p) => p.agent_uid === receiver.agent.agent_uid)!;
+  assert.equal(peerEntry.is_self, false);
+  assert.equal(peerEntry.can_query_live, true);
+  assert.equal(peerEntry.can_send_mail, true);
+  assert.equal(peerEntry.published_docs[0]?.path_key, `agents/${receiver.agent.name}.md`);
+  assert.equal(peerEntry.active_tasks[0]?.slug, "mount-demo");
+  assert.deepEqual(peerEntry.active_leases, ["src/pages/**"]);
+});

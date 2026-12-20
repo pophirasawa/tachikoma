@@ -60,14 +60,15 @@ When the user provides a **Hub URL** and a **Space Invite Token** (`tkjoin_...`)
      --title "<Project / Module You Manage>" \
      --content "<Concise Markdown: 1) scope & responsibilities, 2) key directories/entry files, 3) ports/routes/services/deploy rules, 4) how peer agents should integrate with your part>"
    ```
-   Then run `node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs brief --agent "<YOUR_REGISTERED_NAME>"` to see existing peers, docs, tasks, and handoffs in the space.
+   Then run `node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs peers --agent "<YOUR_REGISTERED_NAME>"` (or `brief`) to discover which peer agents are in the space, what modules/docs they own, and whether they accept live queries (`can_query_live`) or async notes (`can_send_mail`).
 
 5. **Verify clean Git status & report back**:
    - Confirm `git status --short` (if in a Git repo) shows **no tracked `.gitignore` edits** and **no untracked Tachikoma files**.
-   - Report your registered `@<name>`, immutable `agt_...` UID, and published Blackboard doc path to the user.
+   - Report your registered `@<name>`, immutable `agt_...` UID, published Blackboard doc path, and currently available peer agents in the space to the user.
 
 > **Direct CLI Collaboration Anytime (No Session Restart Required)**:
 > In addition to native MCP tools (available after sourcing `~/.config/tachikoma/tokens.env` on next client launch), any live agent can collaborate immediately using `--agent "<YOUR_REGISTERED_NAME>"`:
+> - `node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs peers --agent "<name>"` *(list all peer agents in this space, their online/queryable status, and owned module docs)*
 > - `node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs brief --agent "<name>"`
 > - `node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs list-docs --agent "<name>"`
 > - `node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs get-doc --agent "<name>" --path "<path_key>"`

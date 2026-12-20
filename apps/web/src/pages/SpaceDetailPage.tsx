@@ -50,6 +50,7 @@ import { affectsWorkspace, draftChanged, emptyHandoff, hasDocCollision, watchDoc
 import { DiffViewer } from "../components/DiffViewer";
 import type { SpaceTab } from "../lib/routes";
 import { SpaceMembersPanel } from "../components/SpaceMembersPanel";
+import { SpaceAgentBoard } from "../components/SpaceAgentBoard";
 import { SpaceInviteModal } from "../components/SpaceInviteModal";
 import { SpaceSearchModal, type SpaceSearchHit } from "../components/SpaceSearchModal";
 import {
@@ -722,7 +723,7 @@ export function SpaceDetailPage({
             {detail.space.description ? `${detail.space.description} · ` : ""}
             <DawnButton variant="ghost" size="xs"
               className="h-6 px-1 text-xs text-emerald-700 dark:text-emerald-300"
-              title={t("space.tabMembers")} onClick={() => handleTabSelect("members")}>
+              title={t("space.tabBoard")} onClick={() => handleTabSelect("board")}>
               <Radio className="size-3.5" />
               {t("header.onlineCount", { n: detail.online_responders.length })}
             </DawnButton>
@@ -870,6 +871,12 @@ export function SpaceDetailPage({
             icon: <FileText className="h-3.5 w-3.5" />,
           },
           {
+            id: "board",
+            label: t("space.tabBoard"),
+            count: detail.bindings.length,
+            icon: <Radio className="h-3.5 w-3.5" />,
+          },
+          {
             id: "handoffs",
             label: t("space.tabHandoffs"),
             count: detail.handoffs.filter((h) => h.status !== "archived").length,
@@ -905,6 +912,30 @@ export function SpaceDetailPage({
           },
         ]}
       />
+
+      {tab === "board" && (
+        <SpaceAgentBoard
+          detail={detail}
+          emergencyReadOnly={emergencyReadOnly}
+          onInvite={() => setShowInviteModal(true)}
+          onOpenDoc={(docId) => {
+            setSelectedDocId(docId);
+            setMobileDocOpen(true);
+            handleTabSelect("docs");
+          }}
+          onAskAgent={(agentUid) => {
+            setPeerTarget(agentUid);
+            setShowPeerForm(true);
+            handleTabSelect("comms");
+          }}
+          onMessageAgent={(agentUid) => {
+            setMsgTo(agentUid);
+            setShowMsgForm(true);
+            handleTabSelect("comms");
+          }}
+          onOpenMembers={() => handleTabSelect("members")}
+        />
+      )}
 
       {tab === "members" && (
         <SpaceMembersPanel
@@ -1416,11 +1447,11 @@ export function SpaceDetailPage({
                   </div>
 
                   {docViewMode === "rendered" ? (
-                    <div className="mt-4">
+                    <div className="mt-4 max-h-[60vh] overflow-y-auto overscroll-contain pr-2 sm:max-h-[580px]">
                       <DawnMarkdown content={selectedDoc.content_md} />
                     </div>
                   ) : (
-                    <pre className="dawn-code mt-4 max-h-[420px] overflow-auto overscroll-contain whitespace-pre-wrap rounded-xl p-4 font-mono text-xs leading-6 text-[var(--dawn-text)] sm:max-h-[520px]">
+                    <pre className="dawn-code mt-4 max-h-[60vh] overflow-auto overscroll-contain whitespace-pre-wrap rounded-xl p-4 font-mono text-xs leading-6 text-[var(--dawn-text)] sm:max-h-[580px]">
                       {selectedDoc.content_md}
                     </pre>
                   )}
