@@ -42,6 +42,7 @@ import {
   setSetting,
 } from "./db.js";
 import { ServiceError, type HubServices } from "./services.js";
+import { readServerSkillManifest } from "./skill-manifest.js";
 
 const SESSION_COOKIE = "tachikoma_session";
 
@@ -487,6 +488,19 @@ export function createAdminRouter(
     res.type("application/javascript; charset=utf-8").send(fs.readFileSync(filePath, "utf8"));
   });
 
+  router.get("/setup/version", (_req, res) => {
+    const manifest = readServerSkillManifest(config.skillsDir);
+    if (!manifest) {
+      res.status(404).json({ error: "Skill bundle manifest not available on server" });
+      return;
+    }
+    res.json({
+      ...manifest,
+      skill_repo: config.skillRepo,
+      skill_ref: config.skillRef,
+    });
+  });
+
   router.get(
     "/setup/install.sh",
     asyncHandler((req, res) => {
@@ -503,6 +517,7 @@ export function createAdminRouter(
         'trap \'rm -rf "$TMP_DIR"\' EXIT',
         'mkdir -p "$TMP_DIR/scripts" "$TMP_DIR/bin"',
         'curl -fsSL "$HUB_URL/api/setup/skill" -o "$TMP_DIR/SKILL.md"',
+        'curl -fsSL "$HUB_URL/api/setup/version" -o "$TMP_DIR/version.json" 2>/dev/null || true',
         'curl -fsSL "$HUB_URL/api/setup/link-script" -o "$TMP_DIR/scripts/link-repo.sh"',
         'curl -fsSL "$HUB_URL/api/setup/join-script" -o "$TMP_DIR/scripts/join-space.sh"',
         'curl -fsSL "$HUB_URL/api/setup/policy-script" -o "$TMP_DIR/scripts/init-policy.sh"',
@@ -510,6 +525,7 @@ export function createAdminRouter(
         'chmod +x "$TMP_DIR/scripts/"*.sh "$TMP_DIR/bin/tachikoma-responder.mjs"',
         'mkdir -p "$TARGET_DIR/scripts" "$TARGET_DIR/bin"',
         'cp -f "$TMP_DIR/SKILL.md" "$TARGET_DIR/SKILL.md"',
+        '[ -f "$TMP_DIR/version.json" ] && cp -f "$TMP_DIR/version.json" "$TARGET_DIR/version.json" || true',
         'cp -f "$TMP_DIR/scripts/"*.sh "$TARGET_DIR/scripts/"',
         'cp -f "$TMP_DIR/bin/tachikoma-responder.mjs" "$TARGET_DIR/bin/tachikoma-responder.mjs"',
         'chmod +x "$TARGET_DIR/scripts/"*.sh "$TARGET_DIR/bin/tachikoma-responder.mjs"',
@@ -2017,6 +2033,30 @@ export function createAdminRouter(
 
       const minted = mintQuickOnboardingInvite(space, preset);
       res.status(201).json(buildOnboardingPayload(space, baseUrl, minted.raw, minted.row, langParam));
+    })
+  );
+
+  router.post(
+    "/spaces/:slug/responders/:agentUid/sync-skill",
+    asyncHandler((req, res) => {
+      const space = getSpaceOr404(String(req.params.slug));
+      const agentUid = String(req.params.agentUid ?? "").trim();
+      const sent = services.responderHub.requestSkillSync(space.slug, agentUid);
+      if (!sent) {
+        throw new ServiceError(
+          404,
+          "Target responder is offline or Skill manifest is unavailable",
+          "RESPONDER_OFFLINE"
+        );
+      }
+      logAudit(services.db, {
+        spaceSlug: space.slug,
+        agentName: "admin",
+        action: "responder.skill_sync",
+        outcome: "ok",
+        detail: { target_agent_uid: agentUid },
+      });
+      res.json({ ok: true });
     })
   );
 

@@ -8,6 +8,7 @@ import {
   Lock,
   MessageSquare,
   Radio,
+  RefreshCw,
   Send,
   SlidersHorizontal,
   UserPlus,
@@ -34,6 +35,7 @@ export function SpaceAgentBoard({
   onAskAgent,
   onMessageAgent,
   onOpenMembers,
+  onSyncAgentSkill,
 }: {
   detail: SpaceDetailResponse;
   emergencyReadOnly: boolean;
@@ -42,10 +44,12 @@ export function SpaceAgentBoard({
   onAskAgent: (agentUid: string) => void;
   onMessageAgent: (agentUid: string) => void;
   onOpenMembers: () => void;
+  onSyncAgentSkill?: (agentUid: string, agentName: string) => Promise<void>;
 }) {
   const { lang } = useI18n();
   const zh = lang === "zh";
   const [filter, setFilter] = useState<BoardFilter>("all");
+  const [syncingUid, setSyncingUid] = useState<string | null>(null);
 
   const { bindings, all_agents, online_responders, docs, tasks, leases, handoffs } = detail;
 
@@ -246,6 +250,42 @@ export function SpaceAgentBoard({
 
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--dawn-text-muted)]">
                           <DawnBadge tone="neutral">{roleLabel}</DawnBadge>
+                          {live?.version && (
+                            <DawnBadge
+                              tone={live.skill_outdated ? "warning" : "neutral"}
+                              mono
+                            >
+                              {live.skill_outdated
+                                ? zh
+                                  ? `Skill v${live.version} · 可更新`
+                                  : `Skill v${live.version} · Outdated`
+                                : `Skill v${live.version}`}
+                            </DawnBadge>
+                          )}
+                          {live?.skill_outdated && onSyncAgentSkill && (
+                            <DawnButton
+                              variant="secondary"
+                              size="xs"
+                              disabled={syncingUid === agent.agent_uid}
+                              onClick={async () => {
+                                setSyncingUid(agent.agent_uid);
+                                try {
+                                  await onSyncAgentSkill(agent.agent_uid, agent.name);
+                                } finally {
+                                  setSyncingUid(null);
+                                }
+                              }}
+                            >
+                              <RefreshCw
+                                className={
+                                  syncingUid === agent.agent_uid
+                                    ? "size-3 animate-spin"
+                                    : "size-3"
+                                }
+                              />
+                              <span>{zh ? "热更新 Skill" : "Update Skill"}</span>
+                            </DawnButton>
+                          )}
                           {canQueryLive && (
                             <span className="text-emerald-700 dark:text-emerald-300">
                               {zh ? "· 支持跨 Agent 只读答疑" : "· Accepts live queries"}

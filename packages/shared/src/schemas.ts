@@ -379,6 +379,7 @@ export const responderPolicySchema = z.object({
     deny: z.array(z.string()).default([...DEFAULT_POLICY_DENY_FILES]),
   }),
   redact_secrets: z.boolean().default(true),
+  auto_update: z.boolean().default(true),
   max_file_bytes: z.number().int().min(1024).max(262144).default(32768),
 });
 

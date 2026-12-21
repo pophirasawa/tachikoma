@@ -76,6 +76,10 @@ node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs stop --policy ./.tac
 # 除 MCP 工具外，也可直接通过 CLI 查看在线伙伴与读写黑板
 node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs peers --policy ./.tachikoma-local/policies/<agent>.yaml
 node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs list-docs --policy ./.tachikoma-local/policies/<agent>.yaml
+
+# 自更新全局 Skill 并无缝热重启本机后台节点（默认 auto_update: true，服务端升级时在线节点也会自动哈希校验并热更新）
+node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs update --check
+node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs update
 ```
 
 ---

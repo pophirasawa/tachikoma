@@ -9,13 +9,393 @@ import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import WebSocket from "ws";
 import {
+  SKILL_MANIFEST_FILES,
   responderPolicySchema,
   type ResponderPolicy,
   type ServerOutboundMessage,
   type ServerPeerQueryDispatch,
+  type SkillVersionManifest,
 } from "@tachikoma/shared";
 import { LocalSandbox, redactText } from "./sandbox.js";
 import { runReadOnlyBackend } from "./backends.js";
+
+declare const __TACHIKOMA_VERSION__: string | undefined;
+const RESPONDER_VERSION =
+  typeof __TACHIKOMA_VERSION__ === "string" && __TACHIKOMA_VERSION__
+    ? __TACHIKOMA_VERSION__
+    : "1.1.0";
+
+export function computeCanonicalBundleSha256(files: Record<string, string>): string {
+  const canonical = Object.keys(files)
+    .sort()
+    .map((k) => `${k}:${files[k]}\n`)
+    .join("");
+  return crypto.createHash("sha256").update(canonical, "utf8").digest("hex");
+}
+
+function resolveCanonicalSkillDir(explicitDir?: string): string {
+  if (explicitDir) return path.resolve(explicitDir);
+  if (process.env.TACHIKOMA_SKILL_DIR) return path.resolve(process.env.TACHIKOMA_SKILL_DIR);
+  const baseHome = process.env.TACHIKOMA_HOME || os.homedir();
+  return path.join(baseHome, ".agents", "skills", "tachikoma");
+}
+
+function resolveRunningSkillDir(): string {
+  if (process.env.TACHIKOMA_SKILL_DIR) return path.resolve(process.env.TACHIKOMA_SKILL_DIR);
+  try {
+    const selfPath = fs.realpathSync(fileURLToPath(import.meta.url));
+    const candidate = path.resolve(path.dirname(selfPath), "..");
+    if (
+      path.basename(path.dirname(selfPath)) === "bin" &&
+      fs.existsSync(path.join(candidate, "SKILL.md"))
+    ) {
+      return candidate;
+    }
+  } catch {
+    // Fallback below
+  }
+  return resolveCanonicalSkillDir();
+}
+
+export function readLocalSkillManifest(skillDir = resolveRunningSkillDir()): SkillVersionManifest {
+  let version = RESPONDER_VERSION;
+  const versionJsonPath = path.join(skillDir, "version.json");
+  if (fs.existsSync(versionJsonPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(versionJsonPath, "utf8")) as { version?: string };
+      if (typeof parsed.version === "string" && parsed.version.trim()) {
+        version = parsed.version.trim();
+      }
+    } catch {
+      // Ignore malformed version.json and hash live files directly
+    }
+  }
+
+  const files: Record<string, string> = {};
+  let complete = true;
+  for (const rel of SKILL_MANIFEST_FILES) {
+    const full = path.join(skillDir, rel);
+    if (!fs.existsSync(full)) {
+      complete = false;
+      break;
+    }
+    files[rel] = crypto.createHash("sha256").update(fs.readFileSync(full)).digest("hex");
+  }
+
+  return {
+    version,
+    bundle_sha256: complete ? computeCanonicalBundleSha256(files) : "",
+    files,
+  };
+}
+
+export interface SkillUpdateOptions {
+  checkOnly?: boolean;
+  source?: "auto" | "github" | "hub";
+  hubUrl?: string;
+  skillRepo?: string;
+  skillRef?: string;
+  targetDir?: string;
+  targetSha256?: string;
+  restartDaemons?: boolean;
+  skipClientLinks?: boolean;
+  quiet?: boolean;
+}
+
+export interface SkillUpdateResult {
+  updated: boolean;
+  upToDate: boolean;
+  sourceUsed: "github" | "hub";
+  localVersion: string;
+  remoteVersion: string;
+  localSha256: string;
+  remoteSha256: string;
+  targetDir: string;
+  responderBin: string;
+  restartedDaemons: number;
+}
+
+interface RemoteSkillCandidate {
+  kind: "github" | "hub";
+  label: string;
+  manifestUrl: string;
+  fileUrl: (rel: (typeof SKILL_MANIFEST_FILES)[number]) => string;
+}
+
+function buildRemoteSkillCandidates(opts: SkillUpdateOptions): RemoteSkillCandidate[] {
+  const repo = (opts.skillRepo || process.env.TACHIKOMA_SKILL_REPO || "pophirasawa/tachikoma").trim();
+  const ref = (opts.skillRef || process.env.TACHIKOMA_SKILL_REF || "main").trim();
+  const rawBase = `https://raw.githubusercontent.com/${repo}/${ref}/skills/tachikoma`;
+  const githubCandidate: RemoteSkillCandidate = {
+    kind: "github",
+    label: `github.com/${repo}@${ref}`,
+    manifestUrl: `${rawBase}/version.json`,
+    fileUrl: (rel) => `${rawBase}/${rel}`,
+  };
+
+  let hubOrigin = (opts.hubUrl ?? "").trim().replace(/\/+$/, "");
+  if (!hubOrigin && opts.source !== "github") {
+    const defaultPolicy = resolveDefaultPolicyPath();
+    if (fs.existsSync(defaultPolicy)) {
+      try {
+        hubOrigin = loadVerifiedPolicyText(fs.readFileSync(defaultPolicy, "utf8")).server_url.replace(
+          /\/+$/,
+          ""
+        );
+      } catch {
+        // Ignore unreadable local policy during generic skill check
+      }
+    }
+  }
+
+  const hubMap: Record<(typeof SKILL_MANIFEST_FILES)[number], string> = {
+    "SKILL.md": "/api/setup/skill",
+    "bin/tachikoma-responder.mjs": "/api/setup/responder",
+    "scripts/init-policy.sh": "/api/setup/policy-script",
+    "scripts/join-space.sh": "/api/setup/join-script",
+    "scripts/link-repo.sh": "/api/setup/link-script",
+  };
+  const hubCandidate: RemoteSkillCandidate | null = hubOrigin
+    ? {
+        kind: "hub",
+        label: hubOrigin,
+        manifestUrl: `${hubOrigin}/api/setup/version`,
+        fileUrl: (rel) => `${hubOrigin}${hubMap[rel]}`,
+      }
+    : null;
+
+  if (opts.source === "github") return [githubCandidate];
+  if (opts.source === "hub") {
+    if (!hubCandidate) throw new Error("No --hub URL provided and no local policy.yaml server_url found");
+    return [hubCandidate];
+  }
+  if (hubCandidate && (opts.targetSha256 || opts.hubUrl)) {
+    return [hubCandidate, githubCandidate];
+  }
+  return hubCandidate ? [githubCandidate, hubCandidate] : [githubCandidate];
+}
+
+function validateRemoteManifest(raw: unknown): SkillVersionManifest {
+  if (!raw || typeof raw !== "object") throw new Error("Invalid version manifest JSON");
+  const obj = raw as Record<string, unknown>;
+  const version = typeof obj.version === "string" ? obj.version.trim() : "";
+  const bundleSha = typeof obj.bundle_sha256 === "string" ? obj.bundle_sha256.trim().toLowerCase() : "";
+  if (!version || !/^[0-9a-zA-Z._+-]{1,40}$/.test(version)) {
+    throw new Error("Invalid version string in remote manifest");
+  }
+  if (!/^[0-9a-f]{64}$/.test(bundleSha)) {
+    throw new Error("Invalid bundle_sha256 in remote manifest");
+  }
+  if (!obj.files || typeof obj.files !== "object") {
+    throw new Error("Missing files map in remote manifest");
+  }
+  const rawFiles = obj.files as Record<string, unknown>;
+  const cleanFiles: Record<string, string> = {};
+  for (const rel of SKILL_MANIFEST_FILES) {
+    const h = typeof rawFiles[rel] === "string" ? String(rawFiles[rel]).trim().toLowerCase() : "";
+    if (!/^[0-9a-f]{64}$/.test(h)) {
+      throw new Error(`Invalid or missing SHA-256 for '${rel}' in remote manifest`);
+    }
+    cleanFiles[rel] = h;
+  }
+  const expectedBundleSha = computeCanonicalBundleSha256(cleanFiles);
+  if (expectedBundleSha !== bundleSha) {
+    throw new Error(
+      `Manifest bundle_sha256 mismatch (declared ${bundleSha.slice(0, 12)}, computed ${expectedBundleSha.slice(0, 12)})`
+    );
+  }
+  return { version, bundle_sha256: bundleSha, files: cleanFiles };
+}
+
+export async function updateSkillBundle(opts: SkillUpdateOptions = {}): Promise<SkillUpdateResult> {
+  const targetDir = resolveCanonicalSkillDir(opts.targetDir);
+  const local = readLocalSkillManifest(targetDir);
+  const candidates = buildRemoteSkillCandidates(opts);
+
+  let chosen: { candidate: RemoteSkillCandidate; manifest: SkillVersionManifest } | null = null;
+  const errors: string[] = [];
+
+  for (const candidate of candidates) {
+    try {
+      const res = await fetch(candidate.manifestUrl, {
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const manifest = validateRemoteManifest(await res.json());
+      if (opts.targetSha256 && manifest.bundle_sha256 !== opts.targetSha256.toLowerCase()) {
+        errors.push(`${candidate.label}: manifest ${manifest.bundle_sha256.slice(0, 12)} != target ${opts.targetSha256.slice(0, 12)}`);
+        continue;
+      }
+      chosen = { candidate, manifest };
+      break;
+    } catch (err) {
+      errors.push(`${candidate.label}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (!chosen) {
+    throw new Error(`Unable to fetch verified Tachikoma Skill manifest (${errors.join("; ")})`);
+  }
+
+  const { candidate, manifest } = chosen;
+  const responderBin = path.join(targetDir, "bin", "tachikoma-responder.mjs");
+
+  if (local.bundle_sha256 && local.bundle_sha256 === manifest.bundle_sha256) {
+    return {
+      updated: false,
+      upToDate: true,
+      sourceUsed: candidate.kind,
+      localVersion: local.version,
+      remoteVersion: manifest.version,
+      localSha256: local.bundle_sha256,
+      remoteSha256: manifest.bundle_sha256,
+      targetDir,
+      responderBin,
+      restartedDaemons: 0,
+    };
+  }
+
+  if (opts.checkOnly) {
+    return {
+      updated: false,
+      upToDate: false,
+      sourceUsed: candidate.kind,
+      localVersion: local.version,
+      remoteVersion: manifest.version,
+      localSha256: local.bundle_sha256,
+      remoteSha256: manifest.bundle_sha256,
+      targetDir,
+      responderBin,
+      restartedDaemons: 0,
+    };
+  }
+
+  const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), "tachikoma-skill-upd-"));
+  try {
+    for (const rel of SKILL_MANIFEST_FILES) {
+      const dest = path.join(stageDir, rel);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      const res = await fetch(candidate.fileUrl(rel), {
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) {
+        throw new Error(`Failed downloading ${rel} from ${candidate.label}: HTTP ${res.status}`);
+      }
+      const buf = Buffer.from(await res.arrayBuffer());
+      const actualSha = crypto.createHash("sha256").update(buf).digest("hex");
+      if (actualSha !== manifest.files[rel]) {
+        throw new Error(
+          `SHA-256 integrity check failed for ${rel} (expected ${manifest.files[rel].slice(0, 12)}, got ${actualSha.slice(0, 12)})`
+        );
+      }
+      const mode = rel.endsWith(".sh") || rel.endsWith(".mjs") ? 0o755 : 0o644;
+      fs.writeFileSync(dest, buf, { mode });
+      if (process.platform !== "win32") {
+        fs.chmodSync(dest, mode);
+      }
+    }
+
+    // Smoke-test staged responder executable before replacing the live installation
+    execFileSync(process.execPath, [path.join(stageDir, "bin", "tachikoma-responder.mjs"), "--help"], {
+      stdio: "pipe",
+      timeout: 8000,
+    });
+
+    fs.writeFileSync(
+      path.join(stageDir, "version.json"),
+      JSON.stringify(manifest, null, 2) + "\n",
+      "utf8"
+    );
+
+    fs.mkdirSync(path.join(targetDir, "bin"), { recursive: true });
+    fs.mkdirSync(path.join(targetDir, "scripts"), { recursive: true });
+    for (const rel of [...SKILL_MANIFEST_FILES, "version.json"] as const) {
+      const src = path.join(stageDir, rel);
+      const dst = path.join(targetDir, rel);
+      const tmpDst = `${dst}.tmp.${process.pid}`;
+      fs.copyFileSync(src, tmpDst);
+      if (process.platform !== "win32" && (rel.endsWith(".sh") || rel.endsWith(".mjs"))) {
+        fs.chmodSync(tmpDst, 0o755);
+      }
+      fs.renameSync(tmpDst, dst);
+    }
+
+    if (!opts.skipClientLinks && !opts.targetDir && !process.env.TACHIKOMA_SKILL_DIR) {
+      const baseHome = process.env.TACHIKOMA_HOME || os.homedir();
+      for (const relDir of [".codex/skills", ".gemini/skills", ".claude/skills", ".cursor/skills"]) {
+        const parentDir = path.join(baseHome, relDir);
+        const linkPath = path.join(parentDir, "tachikoma");
+        try {
+          fs.mkdirSync(parentDir, { recursive: true });
+          if (process.platform === "win32") {
+            fs.rmSync(linkPath, { recursive: true, force: true });
+            fs.cpSync(targetDir, linkPath, { recursive: true });
+          } else {
+            try {
+              if (fs.existsSync(linkPath) && !fs.lstatSync(linkPath).isSymbolicLink()) {
+                fs.rmSync(linkPath, { recursive: true, force: true });
+              }
+            } catch {
+              // ignore
+            }
+            if (fs.existsSync(linkPath) || fs.lstatSync(linkPath, { throwIfNoEntry: false })) {
+              fs.rmSync(linkPath, { recursive: true, force: true });
+            }
+            fs.symlinkSync(targetDir, linkPath, "dir");
+          }
+        } catch {
+          // Best-effort per client directory
+        }
+      }
+    }
+  } finally {
+    fs.rmSync(stageDir, { recursive: true, force: true });
+  }
+
+  let restartedDaemons = 0;
+  if (opts.restartDaemons !== false) {
+    const running = readDaemonRecords().filter((r) => r.pid !== process.pid);
+    for (const rec of running) {
+      if (!fs.existsSync(rec.policy_path)) continue;
+      try {
+        await stopDaemonRecord(rec);
+        execFileSync(
+          process.execPath,
+          [responderBin, "start", "--policy", rec.policy_path, "--daemon"],
+          {
+            stdio: "pipe",
+            timeout: 10000,
+            env: {
+              ...process.env,
+              TACHIKOMA_DAEMON_CHILD: "",
+              TACHIKOMA_LAST_AUTO_UPDATE_SHA: manifest.bundle_sha256,
+            },
+          }
+        );
+        restartedDaemons++;
+      } catch (err) {
+        if (!opts.quiet) {
+          console.warn(
+            `[tachikoma] Warning: failed to restart daemon for ${rec.policy_path}: ${err instanceof Error ? err.message : err}`
+          );
+        }
+      }
+    }
+  }
+
+  return {
+    updated: true,
+    upToDate: false,
+    sourceUsed: candidate.kind,
+    localVersion: local.version,
+    remoteVersion: manifest.version,
+    localSha256: local.bundle_sha256,
+    remoteSha256: manifest.bundle_sha256,
+    targetDir,
+    responderBin,
+    restartedDaemons,
+  };
+}
 
 // Policy edits use the same bundled YAML decoder and field types as the daemon.
 export function parseEditablePolicy(text: string) {
@@ -668,6 +1048,7 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
 
   const sendHello = (ws: WebSocket, p: ResponderPolicy) => {
     if (ws.readyState !== WebSocket.OPEN) return;
+    const manifest = readLocalSkillManifest();
     ws.send(
       JSON.stringify({
         type: "hello",
@@ -677,9 +1058,79 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
         auto_approve_requesters: p.auto_approve_requesters,
         backend: p.backend,
         machine: os.hostname(),
-        version: "1.0.0",
+        version: manifest.version,
+        bundle_sha256: manifest.bundle_sha256 || undefined,
       })
     );
+  };
+
+  const attemptedAutoUpdates = new Set<string>();
+  if (process.env.TACHIKOMA_LAST_AUTO_UPDATE_SHA) {
+    attemptedAutoUpdates.add(process.env.TACHIKOMA_LAST_AUTO_UPDATE_SHA.toLowerCase());
+  }
+  let updateInProgress = false;
+
+  const maybeSelfUpdateFromHub = async (targetSha?: string, forced = false) => {
+    const cleanTarget = (targetSha ?? "").trim().toLowerCase();
+    if (!cleanTarget || updateInProgress) return;
+    if (!forced) {
+      if (reloader.policy.auto_update === false || process.env.TACHIKOMA_NO_AUTO_UPDATE === "1") {
+        return;
+      }
+      if (attemptedAutoUpdates.has(cleanTarget)) return;
+    }
+    const localManifest = readLocalSkillManifest();
+    if (localManifest.bundle_sha256 === cleanTarget) return;
+
+    attemptedAutoUpdates.add(cleanTarget);
+    updateInProgress = true;
+    try {
+      while (queryInFlight && !shuttingDown) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      if (shuttingDown) return;
+
+      console.log(
+        `[tachikoma-responder] New verified Skill bundle detected on Hub (${cleanTarget.slice(0, 12)}); self-updating...`
+      );
+      const res = await updateSkillBundle({
+        source: "auto",
+        hubUrl: reloader.policy.server_url,
+        targetSha256: cleanTarget,
+        restartDaemons: false,
+        quiet: true,
+      });
+      if (!res.updated) return;
+
+      console.log(
+        `[tachikoma-responder] Updated Skill to v${res.remoteVersion} (${res.remoteSha256.slice(0, 12)}).`
+      );
+      if (process.env.TACHIKOMA_DAEMON_CHILD === "1") {
+        console.log(`[tachikoma-responder] Handing off background daemon to updated binary...`);
+        const helper = spawn(
+          process.execPath,
+          [res.responderBin, "start", "--policy", realPath, "--daemon", "--restart"],
+          {
+            detached: true,
+            stdio: "ignore",
+            env: {
+              ...process.env,
+              TACHIKOMA_DAEMON_CHILD: "",
+              TACHIKOMA_LAST_AUTO_UPDATE_SHA: cleanTarget,
+            },
+          }
+        );
+        helper.unref();
+      } else if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+        sendHello(activeWs, reloader.policy);
+      }
+    } catch (err) {
+      console.warn(
+        `[tachikoma-responder] Auto-update skipped: ${err instanceof Error ? err.message : err}`
+      );
+    } finally {
+      updateInProgress = false;
+    }
   };
 
   const syncPolicyChange = () => {
@@ -776,6 +1227,20 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
         console.log(
           `[tachikoma-responder] Online as '${msg.agent_name}'${msg.agent_uid ? ` (${msg.agent_uid})` : ""} in space '${msg.space}' (reply_mode=${reloader.policy.reply_mode}, hot-reload=on).`
         );
+        if (msg.hub_bundle_sha256) {
+          void maybeSelfUpdateFromHub(msg.hub_bundle_sha256, false);
+        }
+        return;
+      }
+
+      if (msg.type === "skill_sync") {
+        if (reloader.policy.auto_update === false) {
+          console.log(
+            `[tachikoma-responder] Ignored remote skill_sync because auto_update=false in policy.yaml.`
+          );
+          return;
+        }
+        void maybeSelfUpdateFromHub(msg.target_bundle_sha256, true);
         return;
       }
 
@@ -1047,6 +1512,25 @@ async function runJoinCommand(flags: Record<string, string>): Promise<void> {
   } catch (err) {
     console.error(`[tachikoma] Invalid --hub URL: ${err instanceof Error ? err.message : err}`);
     process.exit(1);
+  }
+
+  // Best-effort pre-join Skill self-update check so newly onboarded machines always run the latest Skill
+  if (flags["no-auto-update"] !== "true" && process.env.TACHIKOMA_NO_AUTO_UPDATE !== "1") {
+    try {
+      const upd = await updateSkillBundle({
+        source: "hub",
+        hubUrl: rawHub,
+        restartDaemons: false,
+        quiet: true,
+      });
+      if (upd.updated) {
+        console.log(
+          `[tachikoma] Auto-updated global Skill to v${upd.remoteVersion} (${upd.remoteSha256.slice(0, 12)}) from ${rawHub}.`
+        );
+      }
+    } catch {
+      // Non-fatal: continue join with currently installed Skill
+    }
   }
 
   let repoRoot: string;
@@ -1425,10 +1909,63 @@ async function callSpaceMcpTool(
   console.log(out);
 }
 
+async function runUpdateCommand(flags: Record<string, string>): Promise<void> {
+  const checkOnly = flags.check === "true";
+  const rawSource = (flags.source ?? "auto").trim();
+  if (rawSource !== "auto" && rawSource !== "github" && rawSource !== "hub") {
+    console.error(`Invalid --source '${rawSource}' (expected auto, github, or hub)`);
+    process.exit(1);
+  }
+  const res = await updateSkillBundle({
+    checkOnly,
+    source: rawSource,
+    hubUrl: flags.hub ?? flags.server,
+    skillRepo: flags.repo,
+    skillRef: flags.ref,
+    targetDir: flags["target-dir"],
+    restartDaemons: flags["no-restart"] !== "true",
+  });
+  if (res.upToDate) {
+    console.log(
+      `[tachikoma] Skill is already up to date: v${res.remoteVersion} (${res.remoteSha256.slice(0, 12)}, source=${res.sourceUsed}).`
+    );
+    return;
+  }
+  if (checkOnly) {
+    console.log(
+      `[tachikoma] Update available (${res.sourceUsed}): local v${res.localVersion} (${res.localSha256.slice(0, 12) || "untracked"}) -> remote v${res.remoteVersion} (${res.remoteSha256.slice(0, 12)}).`
+    );
+    console.log(`  Run: node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs update`);
+    return;
+  }
+  console.log(
+    `[tachikoma] Updated global Skill: v${res.localVersion} -> v${res.remoteVersion} (${res.remoteSha256.slice(0, 12)}, source=${res.sourceUsed})`
+  );
+  console.log(`  Installed at: ${res.targetDir}`);
+  if (res.restartedDaemons > 0) {
+    console.log(`  Hot-restarted ${res.restartedDaemons} active background responder daemon(s).`);
+  }
+}
+
+function runVersionCommand(flags: Record<string, string>): void {
+  const manifest = readLocalSkillManifest(flags["target-dir"] ? path.resolve(flags["target-dir"]) : undefined);
+  if (flags.json === "true") {
+    console.log(JSON.stringify(manifest, null, 2));
+    return;
+  }
+  console.log(
+    `tachikoma-skill v${manifest.version} (bundle_sha256=${manifest.bundle_sha256 || "unknown"})`
+  );
+}
+
 async function main() {
   const { cmd, flags } = parseArgs(process.argv);
   if (cmd === "start") {
     await runStartCommand(flags);
+  } else if (cmd === "update" || cmd === "self-update") {
+    await runUpdateCommand(flags);
+  } else if (cmd === "version" || cmd === "--version" || cmd === "-v") {
+    runVersionCommand(flags);
   } else if (cmd === "join") {
     await runJoinCommand(flags);
   } else if (cmd === "status") {
@@ -1510,6 +2047,8 @@ Commands:
 
   tachikoma-responder status [--agent <name> | --policy <file>]
   tachikoma-responder stop   [--agent <name> | --policy <file> | --all]
+  tachikoma-responder update [--check] [--source auto|github|hub] [--hub <url>] [--no-restart]
+  tachikoma-responder version [--json]
 
   tachikoma-responder brief     [--agent <name>]
   tachikoma-responder peers     [--agent <name>]

@@ -80,6 +80,10 @@ node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs stop --policy ./.tac
 # Direct CLI collaboration commands (in addition to MCP tools)
 node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs peers --policy ./.tachikoma-local/policies/<agent>.yaml
 node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs list-docs --policy ./.tachikoma-local/policies/<agent>.yaml
+
+# Self-update global Skill & hot-restart local background daemons (also runs automatically on Hub upgrades when auto_update: true)
+node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs update --check
+node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs update
 ```
 
 ---

@@ -10,6 +10,7 @@ import { ResponderHub } from "./responder-hub.js";
 import { HubServices } from "./services.js";
 import { createMcpRouter } from "./mcp-gateway.js";
 import { createAdminRouter } from "./admin-api.js";
+import { readServerSkillManifest } from "./skill-manifest.js";
 
 export interface TachikomaApp {
   app: express.Express;
@@ -40,7 +41,8 @@ export function createTachikomaApp(overrides: Partial<ServerConfig> = {}): Tachi
     },
     (spaceSlug, agentUid) => {
       servicesRef?.cancelPendingApprovalsForResponder(spaceSlug, agentUid);
-    }
+    },
+    () => readServerSkillManifest(config.skillsDir)
   );
   const services = new HubServices(db, git, responderHub, config.publicBaseUrl);
   servicesRef = services;

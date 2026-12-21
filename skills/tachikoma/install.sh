@@ -11,6 +11,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 mkdir -p "$TMP_DIR/scripts" "$TMP_DIR/bin"
 curl -fsSL "$RAW_BASE/SKILL.md" -o "$TMP_DIR/SKILL.md"
+curl -fsSL "$RAW_BASE/version.json" -o "$TMP_DIR/version.json"
 curl -fsSL "$RAW_BASE/scripts/link-repo.sh" -o "$TMP_DIR/scripts/link-repo.sh"
 curl -fsSL "$RAW_BASE/scripts/join-space.sh" -o "$TMP_DIR/scripts/join-space.sh"
 curl -fsSL "$RAW_BASE/scripts/init-policy.sh" -o "$TMP_DIR/scripts/init-policy.sh"
@@ -19,6 +20,7 @@ curl -fsSL "$RAW_BASE/bin/tachikoma-responder.mjs" -o "$TMP_DIR/bin/tachikoma-re
 chmod +x "$TMP_DIR/scripts/"*.sh "$TMP_DIR/bin/tachikoma-responder.mjs"
 mkdir -p "$TARGET_DIR/scripts" "$TARGET_DIR/bin"
 cp -f "$TMP_DIR/SKILL.md" "$TARGET_DIR/SKILL.md"
+cp -f "$TMP_DIR/version.json" "$TARGET_DIR/version.json"
 cp -f "$TMP_DIR/scripts/"*.sh "$TARGET_DIR/scripts/"
 cp -f "$TMP_DIR/bin/tachikoma-responder.mjs" "$TARGET_DIR/bin/tachikoma-responder.mjs"
 chmod +x "$TARGET_DIR/scripts/"*.sh "$TARGET_DIR/bin/tachikoma-responder.mjs"

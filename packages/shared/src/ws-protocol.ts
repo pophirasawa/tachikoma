@@ -1,5 +1,21 @@
 import { z } from "zod";
 
+export const SKILL_MANIFEST_FILES = [
+  "SKILL.md",
+  "bin/tachikoma-responder.mjs",
+  "scripts/init-policy.sh",
+  "scripts/join-space.sh",
+  "scripts/link-repo.sh",
+] as const;
+
+export interface SkillVersionManifest {
+  version: string;
+  bundle_sha256: string;
+  files: Record<string, string>;
+  skill_repo?: string;
+  skill_ref?: string;
+}
+
 export const responderHelloSchema = z.object({
   type: z.literal("hello"),
   space: z.string(),
@@ -9,6 +25,7 @@ export const responderHelloSchema = z.object({
   backend: z.string(),
   machine: z.string().optional(),
   version: z.string().optional(),
+  bundle_sha256: z.string().max(128).optional(),
 });
 
 export const responderPeerResultSchema = z.object({
@@ -67,10 +84,19 @@ export interface ServerWelcome {
   agent_name: string;
   agent_uid?: string;
   space: string;
+  hub_version?: string;
+  hub_bundle_sha256?: string;
+}
+
+export interface ServerSkillSyncRequest {
+  type: "skill_sync";
+  version: string;
+  target_bundle_sha256: string;
 }
 
 export type ServerOutboundMessage =
   | ServerPeerQueryDispatch
   | ServerPeerQueryNotify
   | ServerPing
-  | ServerWelcome;
+  | ServerWelcome
+  | ServerSkillSyncRequest;

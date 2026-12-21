@@ -1057,3 +1057,133 @@ test("omitting TACHIKOMA_ADMIN_PASS generates unique high-entropy passwords and 
   assert.notEqual(second.config.adminPassword, generatedPass);
   await second.close();
 });
+
+test("skill self-update verifies SHA-256 manifests, rejects tampered files, and dispatches live responder skill_sync", async (t) => {
+  const { api, request, receiver, connect, server } = await hub(t);
+  const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const { updateSkillBundle, readLocalSkillManifest } = await import(
+    "../../responder/src/index.js"
+  );
+
+  // 1. Hub serves canonical /api/setup/version manifest
+  const verRes = await request("/setup/version");
+  assert.equal(verRes.status, 200);
+  const hubManifest = (await verRes.json()) as {
+    version: string;
+    bundle_sha256: string;
+    files: Record<string, string>;
+  };
+  assert.match(hubManifest.bundle_sha256, /^[0-9a-f]{64}$/);
+  assert.match(hubManifest.files["SKILL.md"] ?? "", /^[0-9a-f]{64}$/);
+  assert.match(hubManifest.files["bin/tachikoma-responder.mjs"] ?? "", /^[0-9a-f]{64}$/);
+
+  // 2. Dry-run --check detects missing/outdated target dir, then update installs & verifies SHA-256
+  const targetDir = fs.mkdtempSync(path.join(os.tmpdir(), "tachi-skill-upd-test-"));
+  t.after(() => fs.rmSync(targetDir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(targetDir, "bin"), { recursive: true });
+  fs.writeFileSync(path.join(targetDir, "SKILL.md"), "# stale v0\n", "utf8");
+
+  const checkRes = await updateSkillBundle({
+    checkOnly: true,
+    source: "hub",
+    hubUrl: baseUrl,
+    targetDir,
+    restartDaemons: false,
+    skipClientLinks: true,
+  });
+  assert.equal(checkRes.upToDate, false);
+  assert.equal(checkRes.updated, false);
+
+  const applied = await updateSkillBundle({
+    source: "hub",
+    hubUrl: baseUrl,
+    targetDir,
+    restartDaemons: false,
+    skipClientLinks: true,
+  });
+  assert.equal(applied.updated, true);
+  assert.equal(applied.remoteSha256, hubManifest.bundle_sha256);
+  assert.equal(readLocalSkillManifest(targetDir).bundle_sha256, hubManifest.bundle_sha256);
+
+  const noop = await updateSkillBundle({
+    source: "hub",
+    hubUrl: baseUrl,
+    targetDir,
+    restartDaemons: false,
+    skipClientLinks: true,
+  });
+  assert.equal(noop.upToDate, true);
+  assert.equal(noop.updated, false);
+
+  // 3. Tampered file payload is rejected without corrupting installed skill
+  const http = await import("node:http");
+  const badSrv = http.createServer((req, res) => {
+    if (req.url === "/api/setup/version") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ...hubManifest,
+          version: "9.9.9",
+        })
+      );
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("TAMPERED_PAYLOAD_DO_NOT_INSTALL");
+  });
+  await new Promise<void>((resolve) => badSrv.listen(0, "127.0.0.1", () => resolve()));
+  t.after(() => badSrv.close());
+  const badPort = (badSrv.address() as { port: number }).port;
+  fs.writeFileSync(path.join(targetDir, "SKILL.md"), "# force mismatch\n", "utf8");
+  await assert.rejects(
+    () =>
+      updateSkillBundle({
+        source: "hub",
+        hubUrl: `http://127.0.0.1:${badPort}`,
+        targetDir,
+        restartDaemons: false,
+        skipClientLinks: true,
+      }),
+    /SHA-256 integrity check failed/
+  );
+  assert.equal(fs.readFileSync(path.join(targetDir, "SKILL.md"), "utf8"), "# force mismatch\n");
+
+  // 4. Outdated online responder is flagged in Space detail and receives live skill_sync push
+  const ws = await connect("web_approve");
+  ws.send(
+    JSON.stringify({
+      type: "hello",
+      space: "alpha",
+      mode: "read_only",
+      reply_mode: "web_approve",
+      backend: "builtin_ro",
+      version: "1.0.0",
+      bundle_sha256: "0".repeat(64),
+    })
+  );
+  await new Promise((r) => setTimeout(r, 80));
+
+  const spaceDetail = await api<SpaceDetailResponse>("/spaces/alpha/detail");
+  const liveNode = spaceDetail.online_responders.find(
+    (r) => r.agent_uid === receiver.agent.agent_uid
+  ) as { skill_outdated?: boolean; version?: string } | undefined;
+  assert.ok(liveNode);
+  assert.equal(liveNode.skill_outdated, true);
+  assert.equal(liveNode.version, "1.0.0");
+
+  const syncReceived = new Promise<{ type: string; target_bundle_sha256: string }>((resolve) => {
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString("utf8")) as {
+        type: string;
+        target_bundle_sha256?: string;
+      };
+      if (msg.type === "skill_sync" && msg.target_bundle_sha256) {
+        resolve({ type: msg.type, target_bundle_sha256: msg.target_bundle_sha256 });
+      }
+    });
+  });
+
+  await api(`/spaces/alpha/responders/${receiver.agent.agent_uid}/sync-skill`, "POST", {});
+  const frame = await syncReceived;
+  assert.equal(frame.target_bundle_sha256, hubManifest.bundle_sha256);
+});

@@ -11,6 +11,7 @@ $ScriptsDir = Join-Path $TargetDir "scripts"
 New-Item -ItemType Directory -Force -Path $BinDir, $ScriptsDir | Out-Null
 
 Invoke-WebRequest -UseBasicParsing -Uri "$RawBase/SKILL.md" -OutFile (Join-Path $TargetDir "SKILL.md")
+Invoke-WebRequest -UseBasicParsing -Uri "$RawBase/version.json" -OutFile (Join-Path $TargetDir "version.json")
 Invoke-WebRequest -UseBasicParsing -Uri "$RawBase/bin/tachikoma-responder.mjs" -OutFile (Join-Path $BinDir "tachikoma-responder.mjs")
 Invoke-WebRequest -UseBasicParsing -Uri "$RawBase/scripts/link-repo.sh" -OutFile (Join-Path $ScriptsDir "link-repo.sh")
 Invoke-WebRequest -UseBasicParsing -Uri "$RawBase/scripts/join-space.sh" -OutFile (Join-Path $ScriptsDir "join-space.sh")

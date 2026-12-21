@@ -70,6 +70,9 @@ export interface OnlineResponderItem {
   reply_mode: string;
   backend: string;
   machine: string;
+  version?: string;
+  bundle_sha256?: string;
+  skill_outdated?: boolean;
   connected_at: string;
   last_heartbeat_at: string;
 }

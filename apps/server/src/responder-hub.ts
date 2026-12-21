@@ -6,6 +6,7 @@ import {
   type BindingPermissions,
   type ServerOutboundMessage,
   type ServerPeerQueryNotify,
+  type SkillVersionManifest,
 } from "@tachikoma/shared";
 import { sha256Hex } from "./crypto.js";
 import { logAudit, type DbInstance } from "./db.js";
@@ -22,6 +23,8 @@ export interface OnlineResponder {
   autoApproveRequesters: string[];
   backend: string;
   machine: string;
+  version: string;
+  bundleSha256: string;
   connectedAt: string;
   lastHeartbeatAt: string;
   ws: WebSocket;
@@ -52,7 +55,8 @@ export class ResponderHub {
   constructor(
     private readonly db: DbInstance,
     private readonly onEvent: (type: string, payload: Record<string, unknown>) => void,
-    private readonly onResponderOffline?: (spaceSlug: string, agentUid: string) => void
+    private readonly onResponderOffline?: (spaceSlug: string, agentUid: string) => void,
+    private readonly getSkillManifest?: () => SkillVersionManifest | null
   ) {
     this.wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
     this.wss.on("error", () => {
@@ -293,6 +297,8 @@ export class ResponderHub {
                 existing.replyMode = msg.reply_mode;
                 existing.autoApproveRequesters = msg.auto_approve_requesters ?? [];
                 existing.backend = msg.backend;
+                if (msg.version) existing.version = msg.version;
+                if (msg.bundle_sha256) existing.bundleSha256 = msg.bundle_sha256.toLowerCase();
                 existing.lastHeartbeatAt = new Date().toISOString();
                 this.onEvent("responder_status", {
                   space: existing.spaceSlug,
@@ -341,6 +347,7 @@ export class ResponderHub {
           }
 
           const now = new Date().toISOString();
+          const hubSkill = this.getSkillManifest?.() ?? null;
           this.connections.set(boundKey, {
             agentId: agent.id,
             agentUid: agent.agent_uid,
@@ -353,6 +360,8 @@ export class ResponderHub {
             autoApproveRequesters: msg.auto_approve_requesters ?? [],
             backend: msg.backend,
             machine: msg.machine ?? row.machine_label,
+            version: msg.version ?? "1.0.0",
+            bundleSha256: (msg.bundle_sha256 ?? "").toLowerCase(),
             connectedAt: now,
             lastHeartbeatAt: now,
             ws,
@@ -367,6 +376,12 @@ export class ResponderHub {
             agent_name: row.name,
             agent_uid: agent.agent_uid,
             space: msg.space,
+            ...(hubSkill
+              ? {
+                  hub_version: hubSkill.version,
+                  hub_bundle_sha256: hubSkill.bundle_sha256,
+                }
+              : {}),
           };
           ws.send(JSON.stringify(welcome));
 
@@ -461,6 +476,19 @@ export class ResponderHub {
     return true;
   }
 
+  requestSkillSync(spaceSlug: string, targetAgent: string): boolean {
+    const conn = this.getOnlineResponder(spaceSlug, targetAgent);
+    const hubSkill = this.getSkillManifest?.() ?? null;
+    if (!conn || !hubSkill) return false;
+    const msg: ServerOutboundMessage = {
+      type: "skill_sync",
+      version: hubSkill.version,
+      target_bundle_sha256: hubSkill.bundle_sha256,
+    };
+    conn.ws.send(JSON.stringify(msg));
+    return true;
+  }
+
   getOnlineResponders(spaceSlug?: string): Array<{
     agent_id: number;
     agent_uid: string;
@@ -472,9 +500,13 @@ export class ResponderHub {
     auto_approve_requesters: string[];
     backend: string;
     machine: string;
+    version: string;
+    bundle_sha256: string;
+    skill_outdated: boolean;
     connected_at: string;
     last_heartbeat_at: string;
   }> {
+    const hubSha = this.getSkillManifest?.()?.bundle_sha256 ?? "";
     const out = [];
     for (const conn of this.connections.values()) {
       if (spaceSlug && conn.spaceSlug !== spaceSlug) continue;
@@ -490,6 +522,9 @@ export class ResponderHub {
         auto_approve_requesters: conn.autoApproveRequesters,
         backend: conn.backend,
         machine: conn.machine,
+        version: conn.version,
+        bundle_sha256: conn.bundleSha256,
+        skill_outdated: Boolean(hubSha && (!conn.bundleSha256 || conn.bundleSha256 !== hubSha)),
         connected_at: conn.connectedAt,
         last_heartbeat_at: conn.lastHeartbeatAt,
       });

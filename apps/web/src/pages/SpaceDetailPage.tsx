@@ -1005,6 +1005,21 @@ export function SpaceDetailPage({
             handleTabSelect("comms");
           }}
           onOpenMembers={() => handleTabSelect("members")}
+          onSyncAgentSkill={async (agentUid, agentName) => {
+            try {
+              await api(`/spaces/${slug}/responders/${encodeURIComponent(agentUid)}/sync-skill`, {
+                method: "POST",
+              });
+              onToast(
+                lang === "zh"
+                  ? `已向 @${agentName} 下发 Skill 热更新指令（节点校验哈希后将自动重启上线）`
+                  : `Dispatched Skill hot-update to @${agentName}`,
+                "success"
+              );
+            } catch (err) {
+              onToast(err instanceof Error ? err.message : "Skill sync failed", "error");
+            }
+          }}
         />
       )}
 

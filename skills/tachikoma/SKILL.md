@@ -12,6 +12,14 @@ Use this skill whenever the user wants to:
 4. Sync shared specs, contracts, pitfalls, tasks, or active file leases across machines/tools.
 5. Read or create a structured Git-versioned Handoff when switching machines, tools, or teammates.
 6. Query another machine's sandboxed peer agent (**ONLY when explicitly requested by the user**).
+7. **Self-update the installed global Skill & local Responder daemons** whenever Tachikoma iterates (`node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs update`).
+
+> **Self-Update Capability (`update` / `version`)**:
+> Tachikoma actively evolves. Background responders with `auto_update: true` (default) automatically verify SHA-256 manifests and hot-restart when their Hub upgrades; you can also check or apply updates manually on any OS (Linux / macOS / Windows) with:
+> ```bash
+> node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs update --check
+> node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs update
+> ```
 
 ---
 
