@@ -131,6 +131,67 @@ export function SpaceDetailPage({
   const [warnCloseDoc, setWarnCloseDoc] = useState(false);
   const [warnCloseHandoff, setWarnCloseHandoff] = useState(false);
 
+  const DOC_TREE_DEFAULT = 304;
+  const DOC_TREE_MIN = 240;
+  const DOC_TREE_MAX = 480;
+  const [docTreeWidth, setDocTreeWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("tachikoma-doc-tree-width"));
+      if (Number.isFinite(saved) && saved >= DOC_TREE_MIN && saved <= DOC_TREE_MAX) {
+        return Math.round(saved);
+      }
+    } catch {
+      // Fallback
+    }
+    return DOC_TREE_DEFAULT;
+  });
+  const [resizingDocTree, setResizingDocTree] = useState(false);
+  const docSplitRef = useRef<HTMLDivElement | null>(null);
+
+  const persistDocTreeWidth = useCallback((w: number) => {
+    const clamped = Math.round(Math.min(DOC_TREE_MAX, Math.max(DOC_TREE_MIN, w)));
+    setDocTreeWidth(clamped);
+    try {
+      localStorage.setItem("tachikoma-doc-tree-width", String(clamped));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const startDocTreeResize = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const containerLeft =
+        docSplitRef.current?.getBoundingClientRect().left ?? e.clientX - docTreeWidth;
+      setResizingDocTree(true);
+      const prevCursor = document.body.style.cursor;
+      const prevSelect = document.body.style.userSelect;
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+
+      let latest = docTreeWidth;
+      const onMove = (ev: PointerEvent) => {
+        latest = Math.round(
+          Math.min(DOC_TREE_MAX, Math.max(DOC_TREE_MIN, ev.clientX - containerLeft))
+        );
+        setDocTreeWidth(latest);
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevSelect;
+        setResizingDocTree(false);
+        persistDocTreeWidth(latest);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    [docTreeWidth, persistDocTreeWidth]
+  );
+
   const docTypeLabel = (dt: string) => {
     const map: Record<string, { zh: string; en: string }> = {
       spec: { zh: "设计 Spec", en: "Spec" },
@@ -1223,12 +1284,16 @@ export function SpaceDetailPage({
         </div>
       )}
 
-      {/* TAB 2: DESIGN BLACKBOARD (Search + Folder Tree + Pin + Rendered GFM Markdown + Git History) */}
+      {/* TAB 2: DESIGN BLACKBOARD (Search + Resizable Folder Tree + Pin + Rendered GFM Markdown + Git History) */}
       {tab === "docs" && (
-        <div className="grid gap-4 lg:grid-cols-12">
+        <div
+          ref={docSplitRef}
+          style={{ ["--doc-tree-w" as string]: `${docTreeWidth}px` }}
+          className="flex flex-col gap-4 lg:flex-row lg:items-start lg:gap-0"
+        >
           <DawnCard
             className={cn(
-              "flex flex-col space-y-3 p-3.5 lg:col-span-4",
+              "w-full shrink-0 flex-col space-y-3 p-3.5 lg:w-[var(--doc-tree-w)]",
               mobileDocOpen ? "hidden lg:flex" : "flex"
             )}
           >
@@ -1350,10 +1415,54 @@ export function SpaceDetailPage({
             </div>
           </DawnCard>
 
+          {/* Interactive Desktop Splitter between Blackboard Doc Index & Doc Reader */}
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label={
+              lang === "zh"
+                ? "拖拽调整文档目录宽度（双击恢复默认）"
+                : "Drag to resize document tree (double-click to reset)"
+            }
+            aria-valuemin={DOC_TREE_MIN}
+            aria-valuemax={DOC_TREE_MAX}
+            aria-valuenow={docTreeWidth}
+            title={
+              lang === "zh"
+                ? "拖拽调整目录宽度 · 双击恢复默认"
+                : "Drag to resize · Double-click to reset"
+            }
+            onPointerDown={startDocTreeResize}
+            onDoubleClick={() => persistDocTreeWidth(DOC_TREE_DEFAULT)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                persistDocTreeWidth(docTreeWidth - 16);
+              } else if (e.key === "ArrowRight") {
+                e.preventDefault();
+                persistDocTreeWidth(docTreeWidth + 16);
+              } else if (e.key === "Home") {
+                e.preventDefault();
+                persistDocTreeWidth(DOC_TREE_DEFAULT);
+              }
+            }}
+            className="group relative hidden self-stretch cursor-col-resize touch-none outline-none lg:flex lg:w-4 lg:shrink-0 lg:justify-center"
+          >
+            <span
+              className={cn(
+                "my-3 w-0.5 rounded-full transition-colors",
+                resizingDocTree
+                  ? "bg-blue-500"
+                  : "bg-transparent group-hover:bg-blue-500/55 group-focus-visible:bg-blue-500"
+              )}
+            />
+          </div>
+
           {/* Right Blackboard Reader + Git History */}
           <div
             className={cn(
-              "space-y-4 lg:col-span-8",
+              "min-w-0 flex-1 space-y-4",
               mobileDocOpen ? "block" : "hidden lg:block"
             )}
           >

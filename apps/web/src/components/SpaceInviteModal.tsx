@@ -129,6 +129,7 @@ export function SpaceInviteModal({
         const qs = new URLSearchParams({
           preset: presetParam,
           base_url: window.location.origin,
+          lang,
         });
         const res = await api<SpaceOnboardingResponse>(
           `/spaces/${encodeURIComponent(slugArg)}/onboarding?${qs.toString()}`
@@ -145,7 +146,7 @@ export function SpaceInviteModal({
         }
       }
     },
-    [open, onToast]
+    [open, lang, onToast]
   );
 
   useEffect(() => {
@@ -166,6 +167,7 @@ export function SpaceInviteModal({
           body: JSON.stringify({
             preset: presetParam,
             base_url: window.location.origin,
+            lang,
           }),
         }
       );
@@ -252,14 +254,17 @@ export function SpaceInviteModal({
     return found ? found.shortLabel[lang] : key;
   };
 
-  const origin = window.location.origin;
+  const githubSkillBase =
+    "https://raw.githubusercontent.com/pophirasawa/tachikoma/main/skills/tachikoma";
   const installText =
     installMode === "prompt"
       ? onboarding?.install_skill_prompt ??
-        `请先为当前机器安装（或更新）全局 tachikoma skill 与本地节点工具：\n- Linux / macOS / WSL / Git Bash 执行：curl -fsSL '${origin}/api/setup/install.sh' | bash\n- Windows 原生 PowerShell 执行：irm '${origin}/api/setup/install.ps1' | iex`
+        (zh
+          ? `请先从 GitHub (github.com/pophirasawa/tachikoma) 为当前机器安装（或更新）全局 tachikoma skill 与本地节点工具：\n- Linux / macOS / WSL / Git Bash 执行：curl -fsSL '${githubSkillBase}/install.sh' | bash\n- Windows 原生 PowerShell 执行：irm '${githubSkillBase}/install.ps1' | iex`
+          : `Please install (or update) the global tachikoma skill and local responder CLI from GitHub (github.com/pophirasawa/tachikoma):\n- Linux / macOS / WSL / Git Bash: curl -fsSL '${githubSkillBase}/install.sh' | bash\n- Windows PowerShell: irm '${githubSkillBase}/install.ps1' | iex`)
       : installMode === "sh"
-        ? onboarding?.install_skill_sh ?? `curl -fsSL '${origin}/api/setup/install.sh' | bash`
-        : onboarding?.install_skill_ps1 ?? `irm '${origin}/api/setup/install.ps1' | iex`;
+        ? onboarding?.install_skill_sh ?? `curl -fsSL '${githubSkillBase}/install.sh' | bash`
+        : onboarding?.install_skill_ps1 ?? `irm '${githubSkillBase}/install.ps1' | iex`;
 
   const isStaleOnboarding = !onboarding || onboarding.space.slug !== spaceSlug || loadingOnboarding;
   const onboardText = isStaleOnboarding

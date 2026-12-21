@@ -34,14 +34,14 @@ export function DawnMarkdown({
             <h3 className="pt-1 text-sm font-semibold text-[var(--dawn-text)]">{children}</h3>
           ),
           p: ({ children }) => (
-            <p className="text-sm leading-7 text-[var(--dawn-text-muted)]">{children}</p>
+            <p className="max-w-[74ch] text-sm leading-7 text-[var(--dawn-text-muted)]">{children}</p>
           ),
           ul: ({ className: ulClass, children }) => {
             const isTaskList = Boolean(ulClass && ulClass.includes("contains-task-list"));
             return (
               <ul
                 className={cn(
-                  "space-y-1 text-sm text-[var(--dawn-text-muted)]",
+                  "max-w-[74ch] space-y-1 text-sm text-[var(--dawn-text-muted)]",
                   isTaskList ? "list-none pl-1" : "list-disc pl-5"
                 )}
               >
@@ -50,7 +50,7 @@ export function DawnMarkdown({
             );
           },
           ol: ({ children }) => (
-            <ol className="list-decimal space-y-1 pl-5 text-sm text-[var(--dawn-text-muted)]">
+            <ol className="max-w-[74ch] list-decimal space-y-1 pl-5 text-sm text-[var(--dawn-text-muted)]">
               {children}
             </ol>
           ),
@@ -70,7 +70,7 @@ export function DawnMarkdown({
               </span>
             ) : null,
           blockquote: ({ children }) => (
-            <blockquote className="rounded-r-xl border-l-2 border-blue-500/60 bg-[var(--dawn-surface-2)] px-3.5 py-2 text-xs italic text-[var(--dawn-text-muted)]">
+            <blockquote className="max-w-[74ch] rounded-xl border border-[var(--dawn-border)] bg-[var(--dawn-surface-2)] px-3.5 py-2.5 text-xs italic text-[var(--dawn-text-muted)]">
               {children}
             </blockquote>
           ),

@@ -14,6 +14,8 @@ export interface ServerConfig {
   generatedAdminPassword?: boolean;
   sessionSecret: string;
   publicBaseUrl: string;
+  skillRepo: string;
+  skillRef: string;
 }
 
 export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
@@ -25,6 +27,17 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
   const generatedAdminPassword = !explicitAdminPassword;
   const adminPassword =
     explicitAdminPassword || crypto.randomBytes(18).toString("base64url");
+
+  const rawRepo = (
+    overrides.skillRepo ??
+    process.env.TACHIKOMA_SKILL_REPO ??
+    "pophirasawa/tachikoma"
+  ).trim();
+  const skillRepo = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(rawRepo)
+    ? rawRepo
+    : "pophirasawa/tachikoma";
+  const rawRef = (overrides.skillRef ?? process.env.TACHIKOMA_SKILL_REF ?? "main").trim();
+  const skillRef = /^[A-Za-z0-9._/-]+$/.test(rawRef) ? rawRef : "main";
 
   return {
     host: overrides.host ?? process.env.TACHIKOMA_HOST ?? "127.0.0.1",
@@ -48,5 +61,7 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
       process.env.TACHIKOMA_SESSION_SECRET ??
       crypto.randomBytes(32).toString("hex"),
     publicBaseUrl: overrides.publicBaseUrl ?? process.env.TACHIKOMA_PUBLIC_URL ?? "",
+    skillRepo,
+    skillRef,
   };
 }

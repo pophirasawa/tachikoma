@@ -11,12 +11,13 @@ import {
   ShieldAlert,
   RefreshCw,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   X,
   Bell,
   BellRing,
 } from "lucide-react";
 import { ApiError, api, type OverviewResponse } from "./api";
-import { TachikomaLogo } from "./components/TachikomaLogo";
 import {
   DawnBadge,
   DawnButton,
@@ -37,6 +38,11 @@ import { AgentsMatrixPage } from "./pages/AgentsMatrixPage";
 import { SecurityAuditPage } from "./pages/SecurityAuditPage";
 import { parseHash, toHash, type RouteView } from "./lib/routes";
 
+const SIDEBAR_DEFAULT_WIDTH = 272;
+const SIDEBAR_MIN_WIDTH = 224;
+const SIDEBAR_MAX_WIDTH = 420;
+const SIDEBAR_COLLAPSE_SNAP = 136;
+
 export function App() {
   const { t, lang } = useI18n();
   const [authChecked, setAuthChecked] = useState(false);
@@ -45,6 +51,93 @@ export function App() {
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [view, setView] = useState<RouteView>(() => parseHash(window.location.hash));
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("tachikoma-sidebar-collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("tachikoma-sidebar-width"));
+      if (Number.isFinite(saved) && saved >= SIDEBAR_MIN_WIDTH && saved <= SIDEBAR_MAX_WIDTH) {
+        return Math.round(saved);
+      }
+    } catch {
+      // Fallback to default
+    }
+    return SIDEBAR_DEFAULT_WIDTH;
+  });
+  const [resizingSidebar, setResizingSidebar] = useState(false);
+
+  const toggleSidebar = useCallback((next?: boolean) => {
+    setSidebarCollapsed((prev) => {
+      const val = typeof next === "boolean" ? next : !prev;
+      try {
+        localStorage.setItem("tachikoma-sidebar-collapsed", val ? "1" : "0");
+      } catch {
+        // Ignore storage quota errors
+      }
+      return val;
+    });
+  }, []);
+
+  const persistSidebarWidth = useCallback((w: number) => {
+    const clamped = Math.round(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, w)));
+    setSidebarWidth(clamped);
+    try {
+      localStorage.setItem("tachikoma-sidebar-width", String(clamped));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
+  const startSidebarResize = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      setResizingSidebar(true);
+      const prevCursor = document.body.style.cursor;
+      const prevSelect = document.body.style.userSelect;
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+
+      let latest = sidebarWidth;
+      let collapsed = false;
+      const onMove = (ev: PointerEvent) => {
+        if (ev.clientX < SIDEBAR_COLLAPSE_SNAP) {
+          if (!collapsed) {
+            collapsed = true;
+            toggleSidebar(true);
+          }
+          return;
+        }
+        if (collapsed) {
+          collapsed = false;
+          toggleSidebar(false);
+        }
+        latest = Math.round(
+          Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, ev.clientX))
+        );
+        setSidebarWidth(latest);
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevSelect;
+        setResizingSidebar(false);
+        if (!collapsed) {
+          persistSidebarWidth(latest);
+        }
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    [sidebarWidth, persistSidebarWidth, toggleSidebar]
+  );
   const [sseConnected, setSseConnected] = useState(false);
   const [{ tick: sseTick, scopes }, setActivity] = useState({ tick: 0, scopes: new Set<string>() });
   const refreshViews = useCallback((batch = new Set([""])) => {
@@ -333,30 +426,39 @@ export function App() {
   ];
 
   const renderSidebarBody = (mobile = false) => (
-    <div className="flex h-full flex-col px-3.5 py-4">
-      <div className="mb-5 flex items-center justify-between px-1.5">
-        <button
-          type="button"
-          onClick={() => navigate({ page: "overview" })}
-          className="flex items-center gap-2.5 text-left cursor-pointer"
-        >
-          <TachikomaLogo size={30} />
-          <div className="text-sm font-bold tracking-tight text-[var(--dawn-text)]">
-            Tachikoma
-          </div>
-        </button>
-        {mobile && (
+    <div className="flex h-full flex-col">
+      <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[var(--dawn-border)] px-3.5">
+        {mobile ? (
+          <>
+            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--dawn-text-subtle)]">
+              {lang === "zh" ? "导航菜单" : "Navigation"}
+            </span>
+            <DawnButton
+              variant="ghost"
+              size="sm"
+              iconOnly
+              onClick={() => setDrawerOpen(false)}
+              aria-label="Close menu"
+            >
+              <X className="h-4 w-4" />
+            </DawnButton>
+          </>
+        ) : (
           <DawnButton
             variant="ghost"
             size="sm"
-            iconOnly
-            onClick={() => setDrawerOpen(false)}
-            aria-label="Close menu"
+            onClick={() => toggleSidebar(true)}
+            className="w-full justify-between px-2 text-xs text-[var(--dawn-text-muted)] hover:text-[var(--dawn-text)]"
+            aria-label={lang === "zh" ? "收起侧边栏" : "Collapse sidebar"}
+            title={lang === "zh" ? "收起侧边栏" : "Collapse sidebar"}
           >
-            <X className="h-4 w-4" />
+            <span className="font-medium">{lang === "zh" ? "工作台导航" : "Workspace"}</span>
+            <PanelLeftClose className="h-4 w-4 shrink-0" />
           </DawnButton>
         )}
       </div>
+
+      <div className="flex min-h-0 flex-1 flex-col px-3.5 py-3.5">
 
       <nav className="space-y-1 text-xs font-medium">
         {navItems.map((item) => {
@@ -451,6 +553,7 @@ export function App() {
           <LogOut className="h-3.5 w-3.5" />
         </DawnButton>
       </div>
+      </div>
     </div>
   );
 
@@ -459,16 +562,55 @@ export function App() {
 
   return (
     <div className="flex min-h-dvh">
-      <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 border-r border-[var(--dawn-border)] bg-[var(--dawn-surface)] lg:block">
-        {renderSidebarBody(false)}
-      </aside>
+      {!sidebarCollapsed && (
+        <aside
+          style={{ width: sidebarWidth }}
+          className="sticky top-0 hidden h-dvh shrink-0 border-r border-[var(--dawn-border)] bg-[var(--dawn-surface)] lg:block"
+        >
+          {renderSidebarBody(false)}
+          <div
+            role="separator"
+            tabIndex={0}
+            aria-orientation="vertical"
+            aria-label={lang === "zh" ? "拖拽调整侧边栏宽度（双击恢复默认）" : "Drag to resize sidebar (double-click to reset)"}
+            aria-valuemin={SIDEBAR_MIN_WIDTH}
+            aria-valuemax={SIDEBAR_MAX_WIDTH}
+            aria-valuenow={sidebarWidth}
+            title={lang === "zh" ? "拖拽调整宽度 · 双击恢复默认" : "Drag to resize · Double-click to reset"}
+            onPointerDown={startSidebarResize}
+            onDoubleClick={() => persistSidebarWidth(SIDEBAR_DEFAULT_WIDTH)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") {
+                e.preventDefault();
+                persistSidebarWidth(sidebarWidth - 16);
+              } else if (e.key === "ArrowRight") {
+                e.preventDefault();
+                persistSidebarWidth(sidebarWidth + 16);
+              } else if (e.key === "Home") {
+                e.preventDefault();
+                persistSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
+              }
+            }}
+            className="group absolute -right-1.5 top-0 z-40 h-full w-3 cursor-col-resize touch-none outline-none focus-visible:bg-blue-500/15"
+          >
+            <span
+              className={cn(
+                "pointer-events-none absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 transition-colors",
+                resizingSidebar
+                  ? "bg-blue-500"
+                  : "bg-transparent group-hover:bg-blue-500/60"
+              )}
+            />
+          </div>
+        </aside>
+      )}
 
       <DawnDrawer open={drawerOpen} onOpenChange={setDrawerOpen}>
         {renderSidebarBody(true)}
       </DawnDrawer>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-[var(--dawn-border)] bg-[var(--dawn-bg)]/85 px-3.5 py-2.5 backdrop-blur-xl sm:px-6 sm:py-3">
+        <header className="sticky top-0 z-30 flex h-[52px] items-center justify-between gap-2 border-b border-[var(--dawn-border)] bg-[var(--dawn-bg)]/85 px-3.5 backdrop-blur-xl sm:px-6 lg:px-8">
           <div className="flex min-w-0 items-center gap-2.5">
             <DawnButton
               variant="secondary"
@@ -480,6 +622,20 @@ export function App() {
             >
               <Menu className="h-4 w-4" />
             </DawnButton>
+
+            {sidebarCollapsed && (
+              <DawnButton
+                variant="secondary"
+                size="sm"
+                iconOnly
+                onClick={() => toggleSidebar(false)}
+                className="hidden lg:inline-flex"
+                aria-label={lang === "zh" ? "展开侧边栏" : "Expand sidebar"}
+                title={lang === "zh" ? "展开侧边栏" : "Expand sidebar"}
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </DawnButton>
+            )}
 
             <h1 className="truncate text-sm font-semibold text-[var(--dawn-text)] sm:text-base">
               {view.page === "overview" && t("header.overview")}
@@ -608,7 +764,7 @@ export function App() {
           </div>
         )}
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-3.5 py-4 pb-24 sm:px-6 sm:py-6 lg:pb-8">
+        <main className="mx-auto w-full max-w-[1600px] flex-1 px-3.5 py-4 pb-24 sm:px-6 sm:py-6 lg:px-8 lg:pb-8">
           {view.page === "overview" && !overview && !overviewError && (
             <div className="space-y-6 animate-pulse">
               <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">

@@ -47,13 +47,15 @@ type Filter = "all" | "online" | "unbound" | "revoked";
 
 function SkillInstaller({ onClose }: { onClose: () => void }) {
   const { t, lang } = useI18n();
-  const command = `curl -fsSL '${window.location.origin}/api/setup/install.sh' | bash`;
+  const command =
+    "curl -fsSL 'https://raw.githubusercontent.com/pophirasawa/tachikoma/main/skills/tachikoma/install.sh' | bash";
   return (
     <DawnModal open onOpenChange={(open) => !open && onClose()} title={t("setup.installSkill")} maxWidth="max-w-2xl">
       <div className="space-y-4">
         <p className="text-sm text-[var(--dawn-text-muted)]">
-          {lang === "zh" ? "在每台机器上运行一次，自动安装全局 Skill 与独立 Responder（空间邀请码也已内置自动安装，无需提前手动执行）。"
-            : "Run once per machine to install the global Skill and standalone Responder (space invites also auto-bootstrap this if missing)."}
+          {lang === "zh"
+            ? "从 GitHub (pophirasawa/tachikoma) 在每台机器上运行一次，即可安装全局 Skill 与独立 Responder（Windows PowerShell 可用 install.ps1）。"
+            : "Run once per machine from GitHub (pophirasawa/tachikoma) to install the global Skill and standalone Responder (use install.ps1 on Windows PowerShell)."}
         </p>
         <pre className="dawn-code whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl p-3 text-xs leading-5">
           {command}

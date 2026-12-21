@@ -1766,8 +1766,9 @@ export function createAdminRouter(
 
       const id = Number(info.lastInsertRowid);
       const baseUrl = resolvePublicBaseUrl(req, req.body?.base_url ? String(req.body.base_url) : undefined);
-      const bootstrapCmd = `curl -fsSL '${baseUrl}/api/setup/install.sh' | bash`;
-      const psBootstrapCmd = `irm '${baseUrl}/api/setup/install.ps1' | iex`;
+      const skillRawBase = `https://raw.githubusercontent.com/${config.skillRepo}/${config.skillRef}/skills/tachikoma`;
+      const bootstrapCmd = `curl -fsSL '${skillRawBase}/install.sh' | bash`;
+      const psBootstrapCmd = `irm '${skillRawBase}/install.ps1' | iex`;
       const joinCmd = `([ -x ~/.agents/skills/tachikoma/scripts/join-space.sh ] || ${bootstrapCmd}) && ~/.agents/skills/tachikoma/scripts/join-space.sh --hub '${baseUrl}' --invite '${token.raw}'`;
       const joinPrompt = [
         `请使用 tachikoma skill 自学并把自己注册接入协作空间（根据你当前负责的模块自定清晰的 <项目>-<模块> 英文名、启动后台在线节点，并把你负责部分的架构与接入约定发一篇说明到空间黑板；若本机尚未安装该 skill，Linux/macOS/WSL 先跑 \`${bootstrapCmd}\`，Windows PowerShell 先跑 \`${psBootstrapCmd}\` 后读 ~/.agents/skills/tachikoma/SKILL.md）：`,
@@ -1822,20 +1823,35 @@ export function createAdminRouter(
       expires_at: string;
       revoked_at: string | null;
       created_at: string;
-    }
+    },
+    lang = "zh"
   ) => {
-    const installSh = `curl -fsSL '${baseUrl}/api/setup/install.sh' | bash`;
-    const installPs1 = `irm '${baseUrl}/api/setup/install.ps1' | iex`;
-    const installPrompt = [
-      `请先为当前机器安装（或更新）全局 tachikoma skill 与本地节点工具：`,
-      `- Linux / macOS / WSL / Git Bash 执行：${installSh}`,
-      `- Windows 原生 PowerShell 执行：${installPs1}`,
-    ].join("\n");
-    const onboardPrompt = [
-      `请用 tachikoma skill 自学并把自己注册接入 /${space.slug} 协作空间（根据你当前负责的模块自己起一个清晰的 <项目>-<负责部分> 英文名，启动你专属的后台在线节点，并把你负责部分的目录范围与协作约定发一篇模块说明到空间黑板）：`,
-      `Hub: ${baseUrl}`,
-      `Invite Token: ${rawToken}`,
-    ].join("\n");
+    const en = lang === "en";
+    const skillRawBase = `https://raw.githubusercontent.com/${config.skillRepo}/${config.skillRef}/skills/tachikoma`;
+    const installSh = `curl -fsSL '${skillRawBase}/install.sh' | bash`;
+    const installPs1 = `irm '${skillRawBase}/install.ps1' | iex`;
+    const installPrompt = en
+      ? [
+          `Please install (or update) the global tachikoma skill and local responder CLI from GitHub (github.com/${config.skillRepo}):`,
+          `- Linux / macOS / WSL / Git Bash: ${installSh}`,
+          `- Windows PowerShell: ${installPs1}`,
+        ].join("\n")
+      : [
+          `请先从 GitHub (github.com/${config.skillRepo}) 为当前机器安装（或更新）全局 tachikoma skill 与本地节点工具：`,
+          `- Linux / macOS / WSL / Git Bash 执行：${installSh}`,
+          `- Windows 原生 PowerShell 执行：${installPs1}`,
+        ].join("\n");
+    const onboardPrompt = en
+      ? [
+          `Use the tachikoma skill to self-register into the /${space.slug} workspace (pick a clear <project>-<module> slug for your owned module, start your isolated background responder daemon, and publish a module architecture & collaboration guide to the Space Blackboard):`,
+          `Hub: ${baseUrl}`,
+          `Invite Token: ${rawToken}`,
+        ].join("\n")
+      : [
+          `请用 tachikoma skill 自学并把自己注册接入 /${space.slug} 协作空间（根据你当前负责的模块自己起一个清晰的 <项目>-<负责部分> 英文名，启动你专属的后台在线节点，并把你负责部分的目录范围与协作约定发一篇模块说明到空间黑板）：`,
+          `Hub: ${baseUrl}`,
+          `Invite Token: ${rawToken}`,
+        ].join("\n");
     const onboardCmd = `~/.agents/skills/tachikoma/scripts/join-space.sh --hub '${baseUrl}' --invite '${rawToken}'`;
 
     return {
@@ -1935,6 +1951,7 @@ export function createAdminRouter(
         req.query.base_url ? String(req.query.base_url) : undefined
       );
       const requestedPreset = req.query.preset ? String(req.query.preset).trim() : "";
+      const langParam = req.query.lang === "en" ? "en" : "zh";
       const wantPreset =
         requestedPreset === "no_peer" ? "contributor_no_peer" : requestedPreset;
       const nowIso = new Date().toISOString();
@@ -1966,13 +1983,13 @@ export function createAdminRouter(
         if (wantPreset && row.preset !== wantPreset) continue;
         const decrypted = decryptSecret(row.token_enc, config.sessionSecret);
         if (decrypted) {
-          res.json(buildOnboardingPayload(space, baseUrl, decrypted, row));
+          res.json(buildOnboardingPayload(space, baseUrl, decrypted, row, langParam));
           return;
         }
       }
 
       const minted = mintQuickOnboardingInvite(space, wantPreset || "dev");
-      res.json(buildOnboardingPayload(space, baseUrl, minted.raw, minted.row));
+      res.json(buildOnboardingPayload(space, baseUrl, minted.raw, minted.row, langParam));
     })
   );
 
@@ -1985,6 +2002,7 @@ export function createAdminRouter(
         req.body?.base_url ? String(req.body.base_url) : undefined
       );
       const preset = req.body?.preset ? String(req.body.preset) : "dev";
+      const langParam = req.body?.lang === "en" ? "en" : "zh";
       const nowIso = new Date().toISOString();
 
       if (req.body?.revoke_previous !== false) {
@@ -1998,7 +2016,7 @@ export function createAdminRouter(
       }
 
       const minted = mintQuickOnboardingInvite(space, preset);
-      res.status(201).json(buildOnboardingPayload(space, baseUrl, minted.raw, minted.row));
+      res.status(201).json(buildOnboardingPayload(space, baseUrl, minted.raw, minted.row, langParam));
     })
   );
 

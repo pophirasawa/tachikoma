@@ -2,7 +2,6 @@ node_modules/
 dist/
 apps/*/dist/
 packages/*/dist/
-skills/tachikoma/bin/
 data/
 .tachikoma-local/
 *.tsbuildinfo

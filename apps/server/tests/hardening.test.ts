@@ -791,9 +791,9 @@ test("one-step bootstrap installer, space-wide CJK/code search, and live respond
     "POST",
     {}
   );
-  assert.ok(inv.join_cmd.includes("/api/setup/install.sh"));
+  assert.ok(inv.join_cmd.includes("raw.githubusercontent.com/pophirasawa/tachikoma/main/skills/tachikoma/install.sh"));
   assert.ok(inv.join_cmd.includes("join-space.sh"));
-  assert.ok(inv.join_prompt.includes("/api/setup/install.sh"));
+  assert.ok(inv.join_prompt.includes("raw.githubusercontent.com/pophirasawa/tachikoma/main/skills/tachikoma/install.sh"));
 
   // 2. Space-wide search matches CJK substrings, code identifiers with underscores, tasks & messages
   await api(`/spaces/alpha/docs`, "POST", {
@@ -863,11 +863,17 @@ test("space onboarding prompts encrypt tokens at rest, isolate tokens per space,
   assert.equal(alpha1.token, alpha2.token);
   assert.equal(alpha1.invite.id, alpha2.invite.id);
   assert.notEqual(alpha1.token, beta1.token);
-  assert.ok(alpha1.install_skill_prompt.includes("/api/setup/install.sh"));
+  assert.ok(alpha1.install_skill_prompt.includes("raw.githubusercontent.com/pophirasawa/tachikoma/main/skills/tachikoma/install.sh"));
   assert.ok(alpha1.onboard_agent_prompt.includes("/alpha"));
   assert.ok(alpha1.onboard_agent_prompt.includes(alpha1.token));
   assert.ok(beta1.onboard_agent_prompt.includes("/beta"));
   assert.ok(beta1.onboard_agent_prompt.includes(beta1.token));
+
+  const alphaEn = await api<{ install_skill_prompt: string; onboard_agent_prompt: string }>(
+    "/spaces/alpha/onboarding?lang=en&base_url=https://your-server-host"
+  );
+  assert.ok(alphaEn.install_skill_prompt.includes("Please install (or update) the global tachikoma skill"));
+  assert.ok(alphaEn.onboard_agent_prompt.includes("Hub: https://your-server-host"));
 
   // Verify SQLite never stores raw tkjoin_ token in plaintext
   const stored = db

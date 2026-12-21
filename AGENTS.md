@@ -8,7 +8,7 @@
    - 任何功能新增、Bug 修复、交互调整、重构或配置变更，在完成构建与测试验证后**必须立即创建 Git Commit**，严禁将已生效的改动长期停留在未提交的工作区状态。
    - 一个逻辑目标对应一个原子化 Commit；不相关的改动应拆分为独立 Commit。
 2. **严禁污染源码仓库**：
-   - 运行时数据目录（`data/`）、构建产物（`dist/`、`skills/tachikoma/bin/`）、依赖目录（`node_modules/`）以及真实密钥（`.env`、Token）严禁进入 Git 版本库。
+   - 运行时数据目录（`data/`）、编译中间目录（`dist/`）、依赖目录（`node_modules/`）以及真实密钥（`.env`、Token）严禁进入 Git 版本库（`skills/tachikoma/bin/tachikoma-responder.mjs` 作为 GitHub 全局 Skill 独立分发产物保留在版本库中，构建后须保持同步）。
    - 在线演示与本地常驻服务统一使用隔离目录 `~/.local/share/tachikoma-demo/`（通过 `scripts/deploy-demo.sh` 同步），提交前必须确认 `git status --short` 干净无残留。
 
 ## 2. 严格的 Commit Message 说明规范
