@@ -1187,3 +1187,109 @@ test("skill self-update verifies SHA-256 manifests, rejects tampered files, and 
   const frame = await syncReceived;
   assert.equal(frame.target_bundle_sha256, hubManifest.bundle_sha256);
 });
+
+test("policy schema defaults filesystem on fresh join, trailing-slash directory globs + CJK digest work, and space auto_approve_peer toggles pre-approval", async (t) => {
+  const { api, caller, receiver, connect, ask, grantDev } = await hub(t);
+  await grantDev(caller.agent.id);
+  await grantDev(receiver.agent.id);
+
+  const { responderPolicySchema } = await import("@tachikoma/shared");
+  const { LocalSandbox } = await import("../../responder/src/sandbox.js");
+  const { runReadOnlyBackend } = await import("../../responder/src/backends.js");
+  const { handlePeerQueryRequest } = await import("../../responder/src/index.js");
+
+  // 1. Fresh join policy parse without explicit filesystem object succeeds cleanly
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "tachi-cocktails-"));
+  t.after(() => fs.rmSync(tmpRepo, { recursive: true, force: true }));
+  const defaultPolicy = responderPolicySchema.parse({
+    space: "alpha",
+    server_url: "https://hub.example.test",
+    agent_token_env: "TACHIKOMA_AGENT_TOKEN",
+    repo_root: tmpRepo,
+  });
+  assert.ok(defaultPolicy.filesystem.allow.includes("docs/**"));
+  assert.ok(defaultPolicy.filesystem.deny.includes("**/.env*"));
+
+  // 2. Trailing-slash directory glob ("docs/cocktails/") matches nested files and blocks secrets/siblings
+  fs.mkdirSync(path.join(tmpRepo, "docs", "cocktails", "classic"), { recursive: true });
+  fs.mkdirSync(path.join(tmpRepo, "docs", "other"), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmpRepo, "docs", "cocktails", "negroni.md"),
+    "# Negroni 尼格罗尼\n\n## 配方\n金酒 30ml · 金巴利 30ml · 甜味美思 30ml，经典微苦开胃好酒。\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(tmpRepo, "docs", "cocktails", "classic", "mojito.md"),
+    "# Mojito 莫吉托\n\n清爽朗姆薄荷鸡尾酒。\n",
+    "utf8"
+  );
+  fs.writeFileSync(path.join(tmpRepo, "docs", "cocktails", ".env"), "SECRET_KEY=123\n", "utf8");
+  fs.writeFileSync(path.join(tmpRepo, "docs", "other", "notes.md"), "# Unrelated\n", "utf8");
+
+  const scopedPolicy = responderPolicySchema.parse({
+    space: "alpha",
+    server_url: "https://hub.example.test",
+    repo_root: tmpRepo,
+    reply_mode: "web_approve",
+    backend: "builtin_ro",
+    filesystem: {
+      allow: ["docs/cocktails/"],
+      deny: ["**/.env*"],
+    },
+  });
+  const sandbox = new LocalSandbox(scopedPolicy);
+  const allowed = sandbox.listAllowedFiles();
+  assert.deepEqual(allowed.sort(), [
+    "docs/cocktails/classic/mojito.md",
+    "docs/cocktails/negroni.md",
+  ]);
+
+  // 3. CJK natural-language query ("有什么好酒") returns real cocktail matches & file catalog digest
+  const ans = await runReadOnlyBackend(scopedPolicy, sandbox, "admin", "有什么好酒", "");
+  assert.ok(ans.answer_md.includes("2 allowed files"));
+  assert.ok(ans.answer_md.includes("Negroni 尼格罗尼"));
+  assert.ok(ans.answer_md.includes("Mojito 莫吉托"));
+  assert.equal(ans.answer_md.includes("SECRET_KEY"), false);
+
+  // 4. Workspace-level auto_approve_peer toggle pre-approves queries to a web_approve responder
+  const ws = await connect("web_approve");
+  ws.on("message", async (raw) => {
+    const msg = JSON.parse(raw.toString("utf8"));
+    if (msg.type === "peer_query_request") {
+      const reply = await handlePeerQueryRequest(scopedPolicy, sandbox, msg);
+      ws.send(JSON.stringify(reply));
+    }
+  });
+
+  const detailBefore = await api<SpaceDetailResponse>("/spaces/alpha/detail");
+  const recBinding = detailBefore.bindings.find((b) => b.agent_id === receiver.agent.id)!;
+  assert.equal(Boolean((recBinding as { auto_approve_peer?: boolean }).auto_approve_peer), false);
+
+  const toggledOn = await api<{ ok: boolean; auto_approve_peer: boolean; updated_at: string }>(
+    `/bindings/${recBinding.id}/auto-approve`,
+    "PATCH",
+    { auto_approve_peer: true, expected_updated_at: recBinding.updated_at }
+  );
+  assert.equal(toggledOn.auto_approve_peer, true);
+
+  // Now caller's ask_peer_agent succeeds immediately without manual Web Console click!
+  const liveAnswer = await ask(caller.token, receiver.agent.agent_uid);
+  assert.equal(liveAnswer.status, "answered");
+  assert.ok(liveAnswer.answer?.includes("Negroni"));
+
+  // 5. Every child_process call in responder specifies windowsHide: true so Windows daemons never flash black CMD windows
+  for (const rel of ["index.ts", "sandbox.ts", "backends.ts"]) {
+    const src = fs.readFileSync(
+      path.resolve(process.cwd(), "../responder/src", rel),
+      "utf8"
+    );
+    const callMatches = [...src.matchAll(/\b(?:spawn|execFile|execFileSync|execFileAsync)\(/g)];
+    for (const m of callMatches) {
+      const windowSlice = src.slice(m.index ?? 0, (m.index ?? 0) + 520);
+      assert.ok(
+        windowSlice.includes("windowsHide: true") || windowSlice.includes("opts"),
+        `Missing windowsHide: true near ${rel}:${m.index}`
+      );
+    }
+  }
+});

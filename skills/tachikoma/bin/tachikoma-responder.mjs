@@ -15376,9 +15376,12 @@ function compileGlobSegmentBody(glob) {
   return out;
 }
 function compileGlobToRegex(rawGlob, options) {
-  const clean = rawGlob.trim().replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
+  let clean = rawGlob.trim().replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
   if (!clean) {
     return /^$/;
+  }
+  if (clean.endsWith("/")) {
+    clean = `${clean}**`;
   }
   return new RegExp(`^${compileGlobSegmentBody(clean)}$`, options?.caseInsensitive ? "i" : "");
 }
@@ -15545,6 +15548,10 @@ var askPeerSchema = external_exports.object({
   context_hint: external_exports.string().max(4e3).optional().default(""),
   timeout_seconds: external_exports.number().int().min(10).max(180).default(60)
 });
+var responderFilesystemSchema = external_exports.object({
+  allow: external_exports.array(external_exports.string()).default([...DEFAULT_POLICY_ALLOW_FILES]),
+  deny: external_exports.array(external_exports.string()).default([...DEFAULT_POLICY_DENY_FILES])
+});
 var responderPolicySchema = external_exports.object({
   space: slugSchema,
   server_url: external_exports.string().url(),
@@ -15557,10 +15564,7 @@ var responderPolicySchema = external_exports.object({
   mode: external_exports.enum(["off", "read_only", "propose_only"]).default("read_only"),
   reply_mode: external_exports.enum(["web_approve", "manual_approve", "auto_reply"]).default("web_approve"),
   backend: external_exports.enum(["codex", "gemini", "claude", "builtin_ro"]).default("builtin_ro"),
-  filesystem: external_exports.object({
-    allow: external_exports.array(external_exports.string()).default([...DEFAULT_POLICY_ALLOW_FILES]),
-    deny: external_exports.array(external_exports.string()).default([...DEFAULT_POLICY_DENY_FILES])
-  }),
+  filesystem: responderFilesystemSchema.default({}),
   redact_secrets: external_exports.boolean().default(true),
   auto_update: external_exports.boolean().default(true),
   max_file_bytes: external_exports.number().int().min(1024).max(262144).default(32768)
@@ -15662,7 +15666,7 @@ var LocalSandbox = class {
     return matchesRequesterPattern(requesterName, this.policy.allow_requesters, requesterUid);
   }
   isRelPathAllowed(relPosix) {
-    const clean = relPosix.replace(/^\.\//, "").replace(/^\/+/, "");
+    const clean = relPosix.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
     if (!clean || clean.startsWith("..") || clean.includes("/../")) return false;
     for (const deny of this.denyRegexes) {
       if (deny.test(clean)) return false;
@@ -15672,14 +15676,22 @@ var LocalSandbox = class {
     }
     return false;
   }
+  isInsideRoot(targetPath) {
+    if (process.platform === "win32") {
+      const rootLower = this.realRoot.toLowerCase();
+      const targetLower = targetPath.toLowerCase();
+      return targetLower === rootLower || targetLower.startsWith(rootLower + path.sep);
+    }
+    return targetPath === this.realRoot || targetPath.startsWith(this.realRoot + path.sep);
+  }
   resolveSafePath(relPath) {
     const candidate = path.resolve(this.realRoot, relPath);
-    if (!candidate.startsWith(this.realRoot + path.sep) && candidate !== this.realRoot) {
+    if (!this.isInsideRoot(candidate)) {
       return null;
     }
     if (!fs.existsSync(candidate)) return null;
     const realTarget = fs.realpathSync(candidate);
-    if (!realTarget.startsWith(this.realRoot + path.sep)) {
+    if (!this.isInsideRoot(realTarget) || realTarget === this.realRoot) {
       return null;
     }
     const relPosix = path.relative(this.realRoot, realTarget).split(path.sep).join("/");
@@ -15783,7 +15795,8 @@ var LocalSandbox = class {
       const { stdout } = await execFileAsync("git", map[subcmd], {
         cwd: this.realRoot,
         maxBuffer: 512 * 1024,
-        timeout: 1e4
+        timeout: 1e4,
+        windowsHide: true
       });
       let text = subcmd === "status" ? stdout.trimEnd() : stdout.trim();
       if (subcmd === "status" && text) {
@@ -15887,6 +15900,35 @@ function materializeCleanroomSnapshot(sandbox) {
     throw error;
   }
 }
+function extractSearchKeywords(combinedText) {
+  const asciiStop = /^(the|and|for|with|what|which|where|when|how|from|that|this|does|are|have|has|can|you|show|list|tell|about|files|docs)$/i;
+  const asciiTokens = (combinedText.match(/[A-Za-z0-9_.-]{2,}/g) ?? []).filter(
+    (w) => w.length >= 2 && !asciiStop.test(w)
+  );
+  const cjkFiller = /(请问|帮我|告诉我|介绍一下|介绍|看看|查一下|查询|有什么|有哪些|是什么|怎么|如何|哪个|哪些|里面|这里|关于|可以|能不能|一下)/g;
+  const cjkParticles = /[的了呢吗啊吧呀哦嘛]/g;
+  const cjkRuns = combinedText.match(/[\p{Script=Han}]{1,}/gu) ?? [];
+  const cjkTokens = [];
+  for (const rawRun of cjkRuns) {
+    const cleaned = rawRun.replace(cjkFiller, " ").replace(cjkParticles, " ").trim();
+    for (const seg of cleaned.split(/\s+/).filter(Boolean)) {
+      if (seg.length >= 2 && seg.length <= 8) {
+        cjkTokens.push(seg);
+      }
+      if (seg.length >= 3) {
+        for (let i = 0; i <= seg.length - 2; i++) {
+          cjkTokens.push(seg.slice(i, i + 2));
+        }
+      }
+      if (seg.length === 2) {
+        cjkTokens.push(seg[1]);
+      } else if (seg.length === 1) {
+        cjkTokens.push(seg);
+      }
+    }
+  }
+  return [.../* @__PURE__ */ new Set([...asciiTokens, ...cjkTokens])].slice(0, 16);
+}
 async function runReadOnlyBackend(policy, sandbox, fromAgent, question, contextHint) {
   let rawAnswer = "";
   const filesRead = /* @__PURE__ */ new Set();
@@ -15894,37 +15936,101 @@ async function runReadOnlyBackend(policy, sandbox, fromAgent, question, contextH
   let snapshotPaths = [];
   if (policy.backend === "builtin_ro") {
     const combinedText = `${question} ${contextHint}`;
-    const asciiTokens = (combinedText.match(/[A-Za-z0-9_.-]{3,}/g) ?? []).filter(
-      (w) => !/^(the|and|for|with|what|how|from|that|this|does|are)$/i.test(w)
+    const tokens = extractSearchKeywords(combinedText);
+    const grepTokens = tokens.filter((t) => t.length >= 2 || /[\p{Script=Han}]/u.test(t));
+    const asksGit = /\b(git|commit|commits|branch|status|diff|recent|history)\b|(提交|分支|改动|状态|历史)/i.test(
+      combinedText
     );
-    const generalTokens = combinedText.replace(/[^\p{L}\p{N}_-]+/gu, " ").split(/\s+/).filter((w) => w.length >= 2);
-    const tokens = [.../* @__PURE__ */ new Set([...asciiTokens, ...generalTokens])].slice(0, 14);
     const [branch, gitLog, gitStatus] = await Promise.all([
       sandbox.gitReadOnly("branch"),
-      sandbox.gitReadOnly("log"),
-      sandbox.gitReadOnly("status")
+      asksGit ? sandbox.gitReadOnly("log") : Promise.resolve(""),
+      asksGit ? sandbox.gitReadOnly("status") : Promise.resolve("")
     ]);
-    const matches = sandbox.grepAllowedFiles(tokens, 15);
-    const allowedFiles = sandbox.listAllowedFiles(40);
+    const allowedFiles = sandbox.listAllowedFiles(80);
+    const multiCharTokens = grepTokens.filter((t) => t.length >= 2);
+    let matches = sandbox.grepAllowedFiles(multiCharTokens, 16);
+    if (matches.length < 4) {
+      const singleCjk = grepTokens.filter((t) => t.length === 1);
+      if (singleCjk.length > 0) {
+        for (const rel of allowedFiles.slice(0, 60)) {
+          if (matches.length >= 16) break;
+          const r = sandbox.readAllowedFile(rel);
+          if (!r) continue;
+          const lines = r.content.split("\n");
+          for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            if (singleCjk.some((ch) => line.includes(ch)) && !matches.some((m) => m.file === rel && m.line === i + 1)) {
+              matches.push({
+                file: rel,
+                line: i + 1,
+                text: lines.slice(i, Math.min(lines.length, i + 3)).map((l) => l.trim()).filter(Boolean).join("  \u23CE  ").slice(0, 320)
+              });
+              if (matches.length >= 16) break;
+            }
+          }
+        }
+      }
+    }
     for (const m of matches) filesRead.add(m.file);
-    rawAnswer = [
-      `### Local Read-Only Snapshot (\`builtin_ro\`)`,
-      `- **Branch**: \`${branch || "unknown"}\``,
-      `- **Allowed Files Inspected**: ${allowedFiles.length} total, ${filesRead.size} matched`,
-      ``,
-      `#### Keyword Matches (${tokens.join(", ") || "none"})`,
-      ...matches.length > 0 ? matches.map((m) => `- \`${m.file}:${m.line}\` \u2014 \`${m.text}\``) : [`- No direct matches found inside allowed paths.`],
-      ``,
-      `#### Recent Commits`,
-      "```text",
-      gitLog || "(no git log)",
-      "```",
-      ``,
-      `#### Working Tree Status`,
-      "```text",
-      gitStatus || "(clean)",
-      "```"
-    ].join("\n");
+    const digestEntries = [];
+    const prioritizeDocs = [...allowedFiles].sort((a, b) => {
+      const aMd = /\.(md|mdx|txt)$/i.test(a) ? 0 : 1;
+      const bMd = /\.(md|mdx|txt)$/i.test(b) ? 0 : 1;
+      return aMd - bMd || a.localeCompare(b);
+    });
+    const maxDigestFiles = matches.length === 0 ? 14 : 8;
+    for (const rel of prioritizeDocs.slice(0, maxDigestFiles)) {
+      const r = sandbox.readAllowedFile(rel);
+      if (!r) continue;
+      preRedacted += r.redactedCount;
+      filesRead.add(rel);
+      const nonEmpty = r.content.split(/\r?\n/).map((l) => l.trim()).filter((l) => Boolean(l) && l !== "---");
+      const h1 = nonEmpty.find((l) => /^#\s+/.test(l))?.replace(/^#+\s+/, "");
+      const subHeadings = nonEmpty.filter((l) => /^#{2,3}\s+/.test(l)).slice(0, 4).map((l) => l.replace(/^#+\s+/, ""));
+      const previewLine = nonEmpty.find((l) => !l.startsWith("#") && !l.startsWith("|---") && l.length >= 4)?.slice(0, 160);
+      const parts = [
+        `- **\`${rel}\`**${h1 ? ` \u2014 **${h1}**` : ""}`,
+        subHeadings.length > 0 ? `  - Sections: ${subHeadings.join(" \xB7 ")}` : "",
+        previewLine ? `  - Excerpt: ${previewLine}` : ""
+      ].filter(Boolean);
+      digestEntries.push(parts.join("\n"));
+    }
+    const sections = [
+      `### Local Read-Only Snapshot (\`builtin_ro\` \xB7 ${allowedFiles.length} allowed file${allowedFiles.length === 1 ? "" : "s"}${branch ? ` \xB7 branch \`${branch}\`` : ""})`
+    ];
+    if (allowedFiles.length === 0) {
+      sections.push(
+        ``,
+        `> No readable files matched \`filesystem.allow\` (${policy.filesystem.allow.join(", ") || "empty"}). Check \`policy.yaml\` paths relative to \`repo_root\`.`
+      );
+    } else {
+      if (matches.length > 0) {
+        sections.push(
+          ``,
+          `#### Matched Lines (${tokens.join(", ")})`,
+          ...matches.map((m) => `- \`${m.file}:${m.line}\` \u2014 ${m.text}`)
+        );
+      }
+      if (digestEntries.length > 0) {
+        sections.push(
+          ``,
+          `#### Allowed Files & Summary${allowedFiles.length > digestEntries.length ? ` (showing ${digestEntries.length} of ${allowedFiles.length})` : ""}`,
+          ...digestEntries
+        );
+      }
+    }
+    if (asksGit) {
+      sections.push(
+        ``,
+        `#### Git History & Status`,
+        "```text",
+        gitLog || "(no git log)",
+        gitStatus ? `
+${gitStatus}` : "",
+        "```"
+      );
+    }
+    rawAnswer = sections.join("\n");
   } else {
     const cleanroom = materializeCleanroomSnapshot(sandbox);
     preRedacted += cleanroom.preRedactedCount;
@@ -15935,6 +16041,7 @@ async function runReadOnlyBackend(policy, sandbox, fromAgent, question, contextH
         cwd: cleanroom.dir,
         timeout: 75e3,
         maxBuffer: 2 * 1024 * 1024,
+        windowsHide: true,
         env: buildSanitizedCliEnv(policy)
       };
       if (policy.backend === "codex") {
@@ -15992,7 +16099,7 @@ async function runReadOnlyBackend(policy, sandbox, fromAgent, question, contextH
 }
 
 // src/index.ts
-var RESPONDER_VERSION = "1.1.0" ? "1.1.0" : "1.1.0";
+var RESPONDER_VERSION = "1.1.1" ? "1.1.1" : "1.1.0";
 function computeCanonicalBundleSha256(files) {
   const canonical = Object.keys(files).sort().map((k) => `${k}:${files[k]}
 `).join("");
@@ -16203,7 +16310,8 @@ async function updateSkillBundle(opts = {}) {
     }
     execFileSync(process.execPath, [path3.join(stageDir, "bin", "tachikoma-responder.mjs"), "--help"], {
       stdio: "pipe",
-      timeout: 8e3
+      timeout: 8e3,
+      windowsHide: true
     });
     fs3.writeFileSync(
       path3.join(stageDir, "version.json"),
@@ -16264,6 +16372,7 @@ async function updateSkillBundle(opts = {}) {
           {
             stdio: "pipe",
             timeout: 1e4,
+            windowsHide: true,
             env: {
               ...process.env,
               TACHIKOMA_DAEMON_CHILD: "",
@@ -16306,7 +16415,7 @@ function parseEditablePolicy(text) {
       }
     }
   });
-  return responderPolicySchema.extend({ filesystem: responderPolicySchema.shape.filesystem.strict() }).strict().partial().parse(doc.toJS({ maxAliasCount: 0 }));
+  return responderPolicySchema.extend({ filesystem: responderFilesystemSchema.strict() }).strict().partial().parse(doc.toJS({ maxAliasCount: 0 }));
 }
 function parseArgs(argv) {
   const cmd = argv[2] ?? "help";
@@ -16500,7 +16609,7 @@ function sendDesktopNotification(title, body) {
           cleanTitle,
           cleanBody
         ],
-        { timeout: 5e3 },
+        { timeout: 5e3, windowsHide: true },
         () => {
         }
       );
@@ -16512,7 +16621,39 @@ function sendDesktopNotification(title, body) {
       const child = execFile3(
         "notify-send",
         [cleanTitle, cleanBody],
-        { timeout: 5e3 },
+        { timeout: 5e3, windowsHide: true },
+        () => {
+        }
+      );
+      child.on("error", () => {
+      });
+      return;
+    }
+    if (process.platform === "win32") {
+      const psScript = [
+        "$ErrorActionPreference = 'SilentlyContinue'",
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null",
+        "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null",
+        "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument",
+        `$xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text id="1"></text><text id="2"></text></binding></visual></toast>')`,
+        "$texts = $xml.GetElementsByTagName('text')",
+        "$texts.Item(0).AppendChild($xml.CreateTextNode($env:TK_NOTIFY_TITLE)) | Out-Null",
+        "$texts.Item(1).AppendChild($xml.CreateTextNode($env:TK_NOTIFY_BODY)) | Out-Null",
+        "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)",
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Windows PowerShell').Show($toast)"
+      ].join("; ");
+      const child = execFile3(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript],
+        {
+          timeout: 6e3,
+          windowsHide: true,
+          env: {
+            ...process.env,
+            TK_NOTIFY_TITLE: cleanTitle,
+            TK_NOTIFY_BODY: cleanBody
+          }
+        },
         () => {
         }
       );
@@ -16807,6 +16948,7 @@ async function runStartCommand(flags) {
     const selfScript = fs3.realpathSync(fileURLToPath(import.meta.url));
     const child = spawn(process.execPath, [selfScript, "start", "--policy", realPath], {
       detached: true,
+      windowsHide: true,
       stdio: ["ignore", logFd, logFd],
       env: { ...process.env, TACHIKOMA_DAEMON_CHILD: "1" }
     });
@@ -16902,6 +17044,7 @@ async function runStartCommand(flags) {
           [res.responderBin, "start", "--policy", realPath, "--daemon", "--restart"],
           {
             detached: true,
+            windowsHide: true,
             stdio: "ignore",
             env: {
               ...process.env,
@@ -17287,11 +17430,13 @@ async function runJoinCommand(flags) {
   try {
     repoRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], {
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true
     }).trim();
     const rawCommon = execFileSync("git", ["rev-parse", "--git-common-dir"], {
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true
     }).trim();
     gitCommonDir = path3.isAbsolute(rawCommon) ? rawCommon : path3.resolve(process.cwd(), rawCommon);
     inGit = true;
@@ -17406,7 +17551,8 @@ async function runJoinCommand(flags) {
         {
           env: { ...process.env, TK_VAR: envVar, TK_VAL: activeToken },
           stdio: "ignore",
-          timeout: 8e3
+          timeout: 8e3,
+          windowsHide: true
         }
       );
     } catch {
@@ -17440,7 +17586,8 @@ async function runJoinCommand(flags) {
     if (!inGit) return false;
     try {
       execFileSync("git", ["-C", repoRoot, "ls-files", "--error-unmatch", rel], {
-        stdio: "ignore"
+        stdio: "ignore",
+        windowsHide: true
       });
       return true;
     } catch {
@@ -17509,12 +17656,14 @@ bearer_token_env_var = "${envVar}"
       existingPolicy = parseEditablePolicy(fs3.readFileSync(targetFile, "utf8"));
     }
     const targetChanged = Boolean(existingPolicy.server_url && existingPolicy.server_url.replace(/\/+$/, "") !== rawHub) || Boolean(existingPolicy.space && existingPolicy.space !== spaceSlug);
-    const mergedPolicy = responderPolicySchema.parse({
+    const rawParser = responderPolicySchema;
+    const mergedPolicy = rawParser.parse({
       ...existingPolicy,
       space: spaceSlug,
       server_url: rawHub,
       agent_token_env: envVar,
       repo_root: repoRoot,
+      filesystem: existingPolicy.filesystem ?? {},
       auto_approve_requesters: targetChanged ? [] : existingPolicy.auto_approve_requesters ?? []
     });
     fs3.writeFileSync(

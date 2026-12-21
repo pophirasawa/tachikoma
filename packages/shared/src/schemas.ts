@@ -147,13 +147,16 @@ function compileGlobSegmentBody(glob: string): string {
 }
 
 export function compileGlobToRegex(rawGlob: string, options?: { caseInsensitive?: boolean }): RegExp {
-  const clean = rawGlob
+  let clean = rawGlob
     .trim()
     .replace(/\\/g, "/")
     .replace(/^(?:\.\/)+/, "")
     .replace(/^\/+/, "");
   if (!clean) {
     return /^$/;
+  }
+  if (clean.endsWith("/")) {
+    clean = `${clean}**`;
   }
   return new RegExp(`^${compileGlobSegmentBody(clean)}$`, options?.caseInsensitive ? "i" : "");
 }
@@ -358,6 +361,11 @@ export const askPeerSchema = z.object({
   timeout_seconds: z.number().int().min(10).max(180).default(60),
 });
 
+export const responderFilesystemSchema = z.object({
+  allow: z.array(z.string()).default([...DEFAULT_POLICY_ALLOW_FILES]),
+  deny: z.array(z.string()).default([...DEFAULT_POLICY_DENY_FILES]),
+});
+
 export const responderPolicySchema = z.object({
   space: slugSchema,
   server_url: z.string().url(),
@@ -374,10 +382,7 @@ export const responderPolicySchema = z.object({
   backend: z
     .enum(["codex", "gemini", "claude", "builtin_ro"])
     .default("builtin_ro"),
-  filesystem: z.object({
-    allow: z.array(z.string()).default([...DEFAULT_POLICY_ALLOW_FILES]),
-    deny: z.array(z.string()).default([...DEFAULT_POLICY_DENY_FILES]),
-  }),
+  filesystem: responderFilesystemSchema.default({}),
   redact_secrets: z.boolean().default(true),
   auto_update: z.boolean().default(true),
   max_file_bytes: z.number().int().min(1024).max(262144).default(32768),

@@ -10,6 +10,7 @@ import YAML from "yaml";
 import WebSocket from "ws";
 import {
   SKILL_MANIFEST_FILES,
+  responderFilesystemSchema,
   responderPolicySchema,
   type ResponderPolicy,
   type ServerOutboundMessage,
@@ -299,6 +300,7 @@ export async function updateSkillBundle(opts: SkillUpdateOptions = {}): Promise<
     execFileSync(process.execPath, [path.join(stageDir, "bin", "tachikoma-responder.mjs"), "--help"], {
       stdio: "pipe",
       timeout: 8000,
+      windowsHide: true,
     });
 
     fs.writeFileSync(
@@ -365,6 +367,7 @@ export async function updateSkillBundle(opts: SkillUpdateOptions = {}): Promise<
           {
             stdio: "pipe",
             timeout: 10000,
+            windowsHide: true,
             env: {
               ...process.env,
               TACHIKOMA_DAEMON_CHILD: "",
@@ -411,7 +414,7 @@ export function parseEditablePolicy(text: string) {
     },
   });
   return responderPolicySchema
-    .extend({ filesystem: responderPolicySchema.shape.filesystem.strict() })
+    .extend({ filesystem: responderFilesystemSchema.strict() })
     .strict()
     .partial()
     .parse(doc.toJS({ maxAliasCount: 0 }));
@@ -638,7 +641,7 @@ export function sendDesktopNotification(title: string, body: string): void {
           cleanTitle,
           cleanBody,
         ],
-        { timeout: 5000 },
+        { timeout: 5000, windowsHide: true },
         () => {}
       );
       child.on("error", () => {});
@@ -648,7 +651,37 @@ export function sendDesktopNotification(title: string, body: string): void {
       const child = execFile(
         "notify-send",
         [cleanTitle, cleanBody],
-        { timeout: 5000 },
+        { timeout: 5000, windowsHide: true },
+        () => {}
+      );
+      child.on("error", () => {});
+      return;
+    }
+    if (process.platform === "win32") {
+      const psScript = [
+        "$ErrorActionPreference = 'SilentlyContinue'",
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null",
+        "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null",
+        "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument",
+        "$xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text id=\"1\"></text><text id=\"2\"></text></binding></visual></toast>')",
+        "$texts = $xml.GetElementsByTagName('text')",
+        "$texts.Item(0).AppendChild($xml.CreateTextNode($env:TK_NOTIFY_TITLE)) | Out-Null",
+        "$texts.Item(1).AppendChild($xml.CreateTextNode($env:TK_NOTIFY_BODY)) | Out-Null",
+        "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)",
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Windows PowerShell').Show($toast)",
+      ].join("; ");
+      const child = execFile(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript],
+        {
+          timeout: 6000,
+          windowsHide: true,
+          env: {
+            ...process.env,
+            TK_NOTIFY_TITLE: cleanTitle,
+            TK_NOTIFY_BODY: cleanBody,
+          },
+        },
         () => {}
       );
       child.on("error", () => {});
@@ -1005,6 +1038,7 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
     const selfScript = fs.realpathSync(fileURLToPath(import.meta.url));
     const child = spawn(process.execPath, [selfScript, "start", "--policy", realPath], {
       detached: true,
+      windowsHide: true,
       stdio: ["ignore", logFd, logFd],
       env: { ...process.env, TACHIKOMA_DAEMON_CHILD: "1" },
     });
@@ -1112,6 +1146,7 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
           [res.responderBin, "start", "--policy", realPath, "--daemon", "--restart"],
           {
             detached: true,
+            windowsHide: true,
             stdio: "ignore",
             env: {
               ...process.env,
@@ -1540,10 +1575,12 @@ async function runJoinCommand(flags: Record<string, string>): Promise<void> {
     repoRoot = execFileSync("git", ["rev-parse", "--show-toplevel"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
     }).trim();
     const rawCommon = execFileSync("git", ["rev-parse", "--git-common-dir"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
     }).trim();
     gitCommonDir = path.isAbsolute(rawCommon) ? rawCommon : path.resolve(process.cwd(), rawCommon);
     inGit = true;
@@ -1707,6 +1744,7 @@ async function runJoinCommand(flags: Record<string, string>): Promise<void> {
           env: { ...process.env, TK_VAR: envVar, TK_VAL: activeToken },
           stdio: "ignore",
           timeout: 8000,
+          windowsHide: true,
         }
       );
     } catch {
@@ -1744,6 +1782,7 @@ async function runJoinCommand(flags: Record<string, string>): Promise<void> {
     try {
       execFileSync("git", ["-C", repoRoot, "ls-files", "--error-unmatch", rel], {
         stdio: "ignore",
+        windowsHide: true,
       });
       return true;
     } catch {
@@ -1823,12 +1862,16 @@ async function runJoinCommand(flags: Record<string, string>): Promise<void> {
     const targetChanged =
       Boolean(existingPolicy.server_url && existingPolicy.server_url.replace(/\/+$/, "") !== rawHub) ||
       Boolean(existingPolicy.space && existingPolicy.space !== spaceSlug);
-    const mergedPolicy = responderPolicySchema.parse({
+    const rawParser = responderPolicySchema as unknown as {
+      parse: (v: unknown) => ResponderPolicy;
+    };
+    const mergedPolicy = rawParser.parse({
       ...existingPolicy,
       space: spaceSlug,
       server_url: rawHub,
       agent_token_env: envVar,
       repo_root: repoRoot,
+      filesystem: existingPolicy.filesystem ?? {},
       auto_approve_requesters: targetChanged ? [] : (existingPolicy.auto_approve_requesters ?? []),
     });
     fs.writeFileSync(

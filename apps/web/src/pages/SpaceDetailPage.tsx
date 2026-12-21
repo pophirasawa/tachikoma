@@ -1005,6 +1005,30 @@ export function SpaceDetailPage({
             handleTabSelect("comms");
           }}
           onOpenMembers={() => handleTabSelect("members")}
+          onToggleAutoApprove={async (bindingId, nextVal, expectedUpdatedAt, agentName) => {
+            try {
+              await api(`/bindings/${bindingId}/auto-approve`, {
+                method: "PATCH",
+                body: JSON.stringify({
+                  auto_approve_peer: nextVal,
+                  expected_updated_at: expectedUpdatedAt,
+                }),
+              });
+              onToast(
+                nextVal
+                  ? lang === "zh"
+                    ? `已为 @${agentName} 开启此空间自动审批`
+                    : `Enabled auto-approval for @${agentName} in this space`
+                  : lang === "zh"
+                    ? `已将 @${agentName} 改回网页手动审批`
+                    : `Switched @${agentName} back to Web approval`,
+                "success"
+              );
+              await loadDetail();
+            } catch (err) {
+              onToast(err instanceof Error ? err.message : "Failed to update auto-approval", "error");
+            }
+          }}
           onSyncAgentSkill={async (agentUid, agentName) => {
             try {
               await api(`/spaces/${slug}/responders/${encodeURIComponent(agentUid)}/sync-skill`, {
@@ -1990,7 +2014,7 @@ export function SpaceDetailPage({
                   : "No cross-machine Q&A records yet."}
               </p>
             ) : (
-              <div className="max-h-[460px] space-y-2.5 overflow-y-auto overscroll-contain pr-1 sm:max-h-[540px]">
+              <div className="max-h-[640px] space-y-3 overflow-y-auto overscroll-contain pr-1">
                 {detail.peer_queries.map((q) => {
                   const isAwaiting = q.status === "awaiting_approval";
                   const isBusy = busyPeerApproval?.id === q.id;
@@ -2082,7 +2106,7 @@ export function SpaceDetailPage({
                         </div>
                       )}
                       {q.answer_md && (
-                        <div className="dawn-code mt-2 max-h-60 overflow-auto overscroll-contain rounded-lg p-3">
+                        <div className="dawn-code mt-2 max-h-96 overflow-auto overscroll-contain rounded-xl p-3.5">
                           <DawnMarkdown content={q.answer_md} />
                         </div>
                       )}

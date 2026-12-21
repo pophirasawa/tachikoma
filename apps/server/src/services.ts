@@ -1578,7 +1578,7 @@ export class HubServices {
     actorKind: "human_admin" | "agent",
     requesterTokenGen?: number,
     targetTokenGen?: number
-  ): { ok: true; canMail: boolean; requesterGen?: number; targetGen: number } |
+  ): { ok: true; canMail: boolean; requesterGen?: number; targetGen: number; targetAutoApprovePeer: boolean } |
      { ok: false; message: string; code: string } {
     if (this.isEmergencyReadOnly()) {
       return { ok: false, message: "Emergency Read-Only Fuse active.", code: "EMERGENCY_READ_ONLY" };
@@ -1587,7 +1587,8 @@ export class HubServices {
       name: string;
       token_generation: number;
       permissions_json: string;
-    }>(`SELECT a.name, a.token_generation, sb.permissions_json
+      auto_approve_peer: number;
+    }>(`SELECT a.name, a.token_generation, sb.permissions_json, sb.auto_approve_peer
         FROM agents a JOIN space_bindings sb ON sb.agent_id = a.id
         WHERE a.agent_uid = ? AND sb.space_id = ? AND a.revoked_at IS NULL AND sb.enabled = 1`);
     let canMail = actorKind === "human_admin";
@@ -1622,7 +1623,13 @@ export class HubServices {
         code: "TARGET_DENIES_PEER",
       };
     }
-    return { ok: true, canMail, requesterGen, targetGen: target.token_generation };
+    return {
+      ok: true,
+      canMail,
+      requesterGen,
+      targetGen: target.token_generation,
+      targetAutoApprovePeer: Boolean(target.auto_approve_peer),
+    };
   }
 
   async askPeerAgent(
@@ -1694,7 +1701,11 @@ export class HubServices {
 
     const needsApproval = !preApproved && onlineResponder && onlineResponder.mode !== "off" &&
       onlineResponder.replyMode === "web_approve";
-    if (needsApproval && matchesRequesterPattern(caller.name, onlineResponder.autoApproveRequesters, caller.agent_uid)) {
+    if (
+      needsApproval &&
+      (initial.targetAutoApprovePeer ||
+        matchesRequesterPattern(caller.name, onlineResponder.autoApproveRequesters, caller.agent_uid))
+    ) {
       preApproved = true;
     }
     const awaitingApproval = needsApproval && !preApproved;

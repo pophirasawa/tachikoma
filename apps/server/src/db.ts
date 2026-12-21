@@ -54,13 +54,14 @@ export function openDatabase(
     );
 
     CREATE TABLE IF NOT EXISTS space_bindings (
-      id               INTEGER PRIMARY KEY AUTOINCREMENT,
-      space_id         INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
-      agent_id         INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
-      enabled          INTEGER NOT NULL DEFAULT 1,
-      permissions_json TEXT NOT NULL,
-      created_at       TEXT NOT NULL,
-      updated_at       TEXT NOT NULL,
+      id                INTEGER PRIMARY KEY AUTOINCREMENT,
+      space_id          INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+      agent_id          INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+      enabled           INTEGER NOT NULL DEFAULT 1,
+      auto_approve_peer INTEGER NOT NULL DEFAULT 0,
+      permissions_json  TEXT NOT NULL,
+      created_at        TEXT NOT NULL,
+      updated_at        TEXT NOT NULL,
       UNIQUE(space_id, agent_id)
     );
 
@@ -270,6 +271,13 @@ export function openDatabase(
   }>;
   if (!inviteCols.some((c) => c.name === "token_enc")) {
     db.exec(`ALTER TABLE space_invites ADD COLUMN token_enc TEXT`);
+  }
+
+  const bindingCols = db.prepare(`PRAGMA table_info(space_bindings)`).all() as Array<{
+    name: string;
+  }>;
+  if (!bindingCols.some((c) => c.name === "auto_approve_peer")) {
+    db.exec(`ALTER TABLE space_bindings ADD COLUMN auto_approve_peer INTEGER NOT NULL DEFAULT 0`);
   }
 
   const setIfMissing = db.prepare(

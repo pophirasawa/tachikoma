@@ -10,6 +10,7 @@ import {
   Radio,
   RefreshCw,
   Send,
+  ShieldCheck,
   SlidersHorizontal,
   UserPlus,
 } from "lucide-react";
@@ -36,6 +37,7 @@ export function SpaceAgentBoard({
   onMessageAgent,
   onOpenMembers,
   onSyncAgentSkill,
+  onToggleAutoApprove,
 }: {
   detail: SpaceDetailResponse;
   emergencyReadOnly: boolean;
@@ -45,11 +47,18 @@ export function SpaceAgentBoard({
   onMessageAgent: (agentUid: string) => void;
   onOpenMembers: () => void;
   onSyncAgentSkill?: (agentUid: string, agentName: string) => Promise<void>;
+  onToggleAutoApprove?: (
+    bindingId: number,
+    nextVal: boolean,
+    expectedUpdatedAt: string,
+    agentName: string
+  ) => Promise<void>;
 }) {
   const { lang } = useI18n();
   const zh = lang === "zh";
   const [filter, setFilter] = useState<BoardFilter>("all");
   const [syncingUid, setSyncingUid] = useState<string | null>(null);
+  const [togglingAutoId, setTogglingAutoId] = useState<number | null>(null);
 
   const { bindings, all_agents, online_responders, docs, tasks, leases, handoffs } = detail;
 
@@ -130,9 +139,10 @@ export function SpaceAgentBoard({
     return cards;
   }, [cards, filter]);
 
-  const replyModeText = (mode?: string) => {
-    if (mode === "auto_reply") return zh ? "自动回复" : "Auto-reply";
+  const replyModeText = (mode?: string, spaceAutoApprove?: boolean) => {
+    if (mode === "auto_reply") return zh ? "本地自动回复" : "Auto-reply";
     if (mode === "manual_approve") return zh ? "终端审批" : "Terminal gate";
+    if (spaceAutoApprove) return zh ? "空间自动审批" : "Auto-approved";
     return zh ? "网页审批" : "Web approval";
   };
 
@@ -230,8 +240,8 @@ export function SpaceAgentBoard({
                               <DawnBadge tone="success" pulse>
                                 <Radio className="size-3" />
                                 {zh
-                                  ? `在线可提问 · ${replyModeText(live?.reply_mode)}`
-                                  : `Live · ${replyModeText(live?.reply_mode)}`}
+                                  ? `在线可提问 · ${replyModeText(live?.reply_mode, binding.auto_approve_peer)}`
+                                  : `Live · ${replyModeText(live?.reply_mode, binding.auto_approve_peer)}`}
                               </DawnBadge>
                             ) : live ? (
                               <DawnBadge tone="info">
@@ -250,6 +260,51 @@ export function SpaceAgentBoard({
 
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--dawn-text-muted)]">
                           <DawnBadge tone="neutral">{roleLabel}</DawnBadge>
+                          {binding.enabled &&
+                            !agent.revoked_at &&
+                            binding.permissions.accept_peer &&
+                            live?.reply_mode !== "manual_approve" &&
+                            live?.reply_mode !== "auto_reply" &&
+                            onToggleAutoApprove && (
+                              <DawnButton
+                                variant={binding.auto_approve_peer ? "primary" : "subtle"}
+                                size="xs"
+                                disabled={togglingAutoId === binding.id}
+                                title={
+                                  binding.auto_approve_peer
+                                    ? zh
+                                      ? "当前空间向该节点提问自动放行（点击改回每次网页审批）"
+                                      : "Space queries auto-approved (click to require Web approval)"
+                                    : zh
+                                      ? "点击开启：此空间内其他 Agent 向它提问时自动放行，无需每次手动点批准"
+                                      : "Click to auto-approve peer queries targeting this node in this space"
+                                }
+                                onClick={async () => {
+                                  setTogglingAutoId(binding.id);
+                                  try {
+                                    await onToggleAutoApprove(
+                                      binding.id,
+                                      !binding.auto_approve_peer,
+                                      binding.updated_at,
+                                      agent.name
+                                    );
+                                  } finally {
+                                    setTogglingAutoId(null);
+                                  }
+                                }}
+                              >
+                                <ShieldCheck className="size-3" />
+                                <span>
+                                  {binding.auto_approve_peer
+                                    ? zh
+                                      ? "自动审批: 开"
+                                      : "Auto-Approve: ON"
+                                    : zh
+                                      ? "开启自动审批"
+                                      : "Auto-Approve: OFF"}
+                                </span>
+                              </DawnButton>
+                            )}
                           {live?.version && (
                             <DawnBadge
                               tone={live.skill_outdated ? "warning" : "neutral"}

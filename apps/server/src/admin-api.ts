@@ -1090,6 +1090,7 @@ export function createAdminRouter(
             ...row,
             space_slug: space.slug,
             enabled: Boolean(row.enabled),
+            auto_approve_peer: Boolean(row.auto_approve_peer),
             permissions: JSON.parse(String(row.permissions_json)),
           };
         });
@@ -1560,7 +1561,7 @@ export function createAdminRouter(
   router.get("/bindings", (_req, res) => {
     const rows = services.db
       .prepare(
-        `SELECT sb.id, sb.space_id, sb.agent_id, sb.enabled, sb.permissions_json, sb.updated_at,
+        `SELECT sb.id, sb.space_id, sb.agent_id, sb.enabled, sb.auto_approve_peer, sb.permissions_json, sb.updated_at,
                 s.slug AS space_slug, s.name AS space_name,
                 a.agent_uid, a.name AS agent_name, a.display_name AS agent_display_name, a.tool_type, a.machine_label, a.revoked_at
          FROM space_bindings sb
@@ -1575,6 +1576,7 @@ export function createAdminRouter(
       bindings: rows.map((r) => ({
         ...r,
         enabled: Boolean(r.enabled),
+        auto_approve_peer: Boolean(r.auto_approve_peer),
         permissions: JSON.parse(String(r.permissions_json)),
       })),
     });
@@ -1628,6 +1630,59 @@ export function createAdminRouter(
       }).immediate();
       publishBindingChange(member.slug, member, enabled, JSON.parse(member.permissions_json));
       res.json({ ok: true, agent_uid: member.agent_uid, updated_at: now });
+    })
+  );
+
+  const toggleAutoApproveSchema = z
+    .object({
+      auto_approve_peer: z.boolean(),
+      expected_updated_at: z.string().min(1).optional(),
+    })
+    .strict();
+
+  router.patch(
+    "/bindings/:id/auto-approve",
+    asyncHandler((req, res) => {
+      const id = z.coerce.number().int().positive().parse(req.params.id);
+      const { auto_approve_peer, expected_updated_at } = toggleAutoApproveSchema.parse(req.body);
+      const { member, now } = services.db.transaction(() => {
+        const member = services.db
+          .prepare<
+            [number],
+            { slug: string; agent_uid: string; name: string; updated_at: string }
+          >(
+            `SELECT s.slug, a.agent_uid, a.name, sb.updated_at
+             FROM space_bindings sb
+             JOIN spaces s ON s.id = sb.space_id
+             JOIN agents a ON a.id = sb.agent_id
+             WHERE sb.id = ?`
+          )
+          .get(id);
+        if (!member) throw new ServiceError(404, "Binding not found");
+        if (expected_updated_at && member.updated_at !== expected_updated_at) {
+          throw bindingConflict();
+        }
+        const now = bindingTimestamp(member.updated_at);
+        services.db
+          .prepare("UPDATE space_bindings SET auto_approve_peer = ?, updated_at = ? WHERE id = ?")
+          .run(auto_approve_peer ? 1 : 0, now, id);
+        return { member, now };
+      }).immediate();
+
+      logAudit(services.db, {
+        spaceSlug: member.slug,
+        agentName: member.name,
+        action: "binding.auto_approve_updated",
+        outcome: "ok",
+        detail: { agent_uid: member.agent_uid, auto_approve_peer },
+      });
+      services.emitEvent("binding_updated", {
+        space: member.slug,
+        agent: member.name,
+        agent_uid: member.agent_uid,
+        auto_approve_peer,
+      });
+      res.json({ ok: true, agent_uid: member.agent_uid, auto_approve_peer, updated_at: now });
     })
   );
 

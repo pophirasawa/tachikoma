@@ -1,7 +1,7 @@
 import { useState } from "react";
 import {
   ArrowDownLeft, ArrowUpDown, ArrowUpRight, BookOpen, FilePenLine, LockKeyhole,
-  Mail, Plus, Radio, SlidersHorizontal, Terminal, Trash2, UserPlus, Users,
+  Mail, Plus, Radio, ShieldCheck, SlidersHorizontal, Terminal, Trash2, UserPlus, Users,
 } from "lucide-react";
 import {
   api, ApiError, type BindingPermissions, type SpaceDetailResponse, type SpaceItem,
@@ -158,11 +158,56 @@ export function SpaceMembersPanel({
                   <AgentIdentity agent={member} status={!b.enabled
                     ? <DawnBadge>{zh ? "已暂停" : "Paused"}</DawnBadge>
                     : live && <DawnBadge tone="success" className="flex-wrap"><Radio className="size-3.5" />
-                      {t("common.online")} · {live.backend} · {live.reply_mode}
+                      {t("common.online")} · {live.backend} · {b.auto_approve_peer && live.reply_mode === "web_approve" ? (zh ? "空间自动审批" : "auto-approved") : live.reply_mode}
                     </DawnBadge>} />
                   <Capabilities permissions={b.permissions} />
                 </div>
                 <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
+                  {b.permissions.accept_peer && live?.reply_mode !== "manual_approve" && live?.reply_mode !== "auto_reply" && (
+                    <DawnButton
+                      size="sm"
+                      variant={b.auto_approve_peer ? "primary" : "subtle"}
+                      disabled={Boolean(busy)}
+                      title={
+                        b.auto_approve_peer
+                          ? zh
+                            ? "点击关闭空间内被问自动审批（恢复网页审批）"
+                            : "Click to require manual Web approval"
+                          : zh
+                            ? "点击开启：此空间内其他 Agent 向该节点提问时自动放行"
+                            : "Click to auto-approve peer queries in this space"
+                      }
+                      onClick={() =>
+                        update(
+                          member.agent_uid,
+                          () =>
+                            api(`/bindings/${b.id}/auto-approve`, {
+                              method: "PATCH",
+                              body: JSON.stringify({
+                                auto_approve_peer: !b.auto_approve_peer,
+                                expected_updated_at: b.updated_at,
+                              }),
+                            }),
+                          !b.auto_approve_peer
+                            ? zh
+                              ? `已为 @${member.name} 开启空间自动审批`
+                              : `Enabled auto-approval for @${member.name}`
+                            : zh
+                              ? `已恢复 @${member.name} 为网页手动审批`
+                              : `Switched @${member.name} back to Web approval`
+                        )
+                      }
+                    >
+                      <ShieldCheck className="size-3.5" />
+                      {b.auto_approve_peer
+                        ? zh
+                          ? "自动审批: 开"
+                          : "Auto-Approve: ON"
+                        : zh
+                          ? "自动审批: 关"
+                          : "Auto-Approve: OFF"}
+                    </DawnButton>
+                  )}
                   <RoleSelect label={zh ? `@${member.name} 的角色` : `Role for @${member.name}`}
                     value={detectPreset(b.permissions)} disabled={Boolean(busy)}
                     onChange={(next) => update(member.agent_uid, () => setMemberRole(space.slug, member.id, next, b),

@@ -1,9 +1,9 @@
 {
-  "version": "1.1.0",
-  "bundle_sha256": "afff0b15f6ce933eaec371c56d0a06a82246c5940e5629ca413580f5548aadbf",
+  "version": "1.1.1",
+  "bundle_sha256": "140d3b45dd09040a1a63ed62b40b3e3212dcaaaffa9d8dbcbe89caa3bb854dbe",
   "files": {
-    "SKILL.md": "a09c67812a3f48c380855502e6657dcb2ac7348b801958f3456c8a467649b483",
-    "bin/tachikoma-responder.mjs": "67adb2b0866f872d8a4284695dcb77f62476b065e679343600b7f11d1a7b3128",
+    "SKILL.md": "6ac0d6ee0957ed645ede68585b3625afbc269090187149aeaf1a59673cf7128d",
+    "bin/tachikoma-responder.mjs": "ef0cdbc4a89d6fa97b6b75c46be7d7b3067fbca90883fbff4f3e70eacbe0e09b",
     "scripts/init-policy.sh": "231f3ec9fdb283642949296885fb0ccd41cedfd07af684f7fdecd8ab51ccee4c",
     "scripts/join-space.sh": "6930e38b2724972b1610837f694289d9a4b905a5fba0bc2cd3e38e8157b9fcd9",
     "scripts/link-repo.sh": "6dd80c59155f9840dc39d3be7bc8bb96fcbd2bf7ea09c976b81f1a6598976401"

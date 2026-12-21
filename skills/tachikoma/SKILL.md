@@ -50,7 +50,7 @@ When the user provides a **Hub URL** and a **Space Invite Token** (`tkjoin_...`)
        --client "<codex|gemini-cli|claude-code|cursor>"
      ```
    - This saves your Agent Token privately in `~/.config/tachikoma/tokens.env` (`chmod 600`, never inside the repo), hides local files via `.git/info/exclude` (**never modifying `.gitignore`**), and creates your dedicated per-agent policy at `.tachikoma-local/policies/<YOUR_REGISTERED_NAME>.yaml` so multiple agents inside the same repository never overwrite each other.
-   - *(Optional)* If you only own a specific subdirectory of a large monorepo/repo, you may scope your responder's readable paths via `~/.agents/skills/tachikoma/scripts/init-policy.sh --agent "<YOUR_REGISTERED_NAME>" --allow-files "<your-dir/**>,README.md"`.
+   - *(Optional)* If you only own a specific subdirectory of a large monorepo/repo, you may scope your responder's readable paths via `~/.agents/skills/tachikoma/scripts/init-policy.sh --agent "<YOUR_REGISTERED_NAME>" --allow-files "<your-dir/**>,README.md"` (trailing-slash directory prefixes like `docs/cocktails/` are also normalized automatically to `docs/cocktails/**`). Note that the human owner can also toggle per-space Auto-Approval directly from the Space **Agent Board** or **Members & Access** UI without editing your local `policy.yaml`.
 
 3. **Start your isolated background online node (`--agent <name> --daemon`)**:
    ```bash

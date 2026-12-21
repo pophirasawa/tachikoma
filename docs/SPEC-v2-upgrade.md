@@ -61,7 +61,7 @@ Users have many design documents (`arch/`, `contracts/`, `plans/`, `pitfalls/`) 
 ## 3. Pillar C — Complete P0 / P1 UX & Product Polish
 
 1. **HTTP-Safe Clipboard (`DawnCopyButton`)**:
-   - Try `navigator.clipboard.writeText`, fall back cleanly to hidden `<textarea>` + `document.execCommand("copy")` so copying works over `http://100.85.191.121:8790` (non-HTTPS Tailscale IP) without ever silently failing; show explicit error toast if both fail.
+   - Try `navigator.clipboard.writeText`, fall back cleanly to hidden `<textarea>` + `document.execCommand("copy")` so copying works over plain HTTP LAN/VPN addresses as well as HTTPS without ever silently failing; show explicit error toast if both fail.
 2. **Mandatory Confirmations (`DawnConfirmDialog`)**:
    - Every destructive or disruptive action requires confirmation: Delete Space, Delete Agent, Revoke Agent, Rotate Token, Delete Binding, Delete Task, Delete Doc, Doc Rollback, Force-Release Lease, and Engage Emergency Read-Only Fuse.
 3. **`DawnSelect` Visible Chevron**:

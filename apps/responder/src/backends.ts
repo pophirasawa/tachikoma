@@ -89,6 +89,41 @@ function materializeCleanroomSnapshot(
   }
 }
 
+function extractSearchKeywords(combinedText: string): string[] {
+  const asciiStop = /^(the|and|for|with|what|which|where|when|how|from|that|this|does|are|have|has|can|you|show|list|tell|about|files|docs)$/i;
+  const asciiTokens = (combinedText.match(/[A-Za-z0-9_.-]{2,}/g) ?? []).filter(
+    (w) => w.length >= 2 && !asciiStop.test(w)
+  );
+
+  // Extract Chinese/CJK segments, strip conversational question prefixes/particles, and generate bigrams + key nouns
+  const cjkFiller = /(请问|帮我|告诉我|介绍一下|介绍|看看|查一下|查询|有什么|有哪些|是什么|怎么|如何|哪个|哪些|里面|这里|关于|可以|能不能|一下)/g;
+  const cjkParticles = /[的了呢吗啊吧呀哦嘛]/g;
+  const cjkRuns = combinedText.match(/[\p{Script=Han}]{1,}/gu) ?? [];
+  const cjkTokens: string[] = [];
+
+  for (const rawRun of cjkRuns) {
+    const cleaned = rawRun.replace(cjkFiller, " ").replace(cjkParticles, " ").trim();
+    for (const seg of cleaned.split(/\s+/).filter(Boolean)) {
+      if (seg.length >= 2 && seg.length <= 8) {
+        cjkTokens.push(seg);
+      }
+      if (seg.length >= 3) {
+        for (let i = 0; i <= seg.length - 2; i++) {
+          cjkTokens.push(seg.slice(i, i + 2));
+        }
+      }
+      if (seg.length === 2) {
+        // Also keep the trailing head noun (e.g. "好酒" -> "酒") as a secondary match token
+        cjkTokens.push(seg[1]!);
+      } else if (seg.length === 1) {
+        cjkTokens.push(seg);
+      }
+    }
+  }
+
+  return [...new Set([...asciiTokens, ...cjkTokens])].slice(0, 16);
+}
+
 export async function runReadOnlyBackend(
   policy: ResponderPolicy,
   sandbox: LocalSandbox,
@@ -103,44 +138,122 @@ export async function runReadOnlyBackend(
 
   if (policy.backend === "builtin_ro") {
     const combinedText = `${question} ${contextHint}`;
-    const asciiTokens = (combinedText.match(/[A-Za-z0-9_.-]{3,}/g) ?? []).filter(
-      (w) => !/^(the|and|for|with|what|how|from|that|this|does|are)$/i.test(w)
-    );
-    const generalTokens = combinedText
-      .replace(/[^\p{L}\p{N}_-]+/gu, " ")
-      .split(/\s+/)
-      .filter((w) => w.length >= 2);
-    const tokens = [...new Set([...asciiTokens, ...generalTokens])].slice(0, 14);
+    const tokens = extractSearchKeywords(combinedText);
+    const grepTokens = tokens.filter((t) => t.length >= 2 || /[\p{Script=Han}]/u.test(t));
 
+    const asksGit = /\b(git|commit|commits|branch|status|diff|recent|history)\b|(提交|分支|改动|状态|历史)/i.test(
+      combinedText
+    );
     const [branch, gitLog, gitStatus] = await Promise.all([
       sandbox.gitReadOnly("branch"),
-      sandbox.gitReadOnly("log"),
-      sandbox.gitReadOnly("status"),
+      asksGit ? sandbox.gitReadOnly("log") : Promise.resolve(""),
+      asksGit ? sandbox.gitReadOnly("status") : Promise.resolve(""),
     ]);
-    const matches = sandbox.grepAllowedFiles(tokens, 15);
-    const allowedFiles = sandbox.listAllowedFiles(40);
+
+    const allowedFiles = sandbox.listAllowedFiles(80);
+    // Support single-char CJK noun matching when longer tokens have few hits
+    const multiCharTokens = grepTokens.filter((t) => t.length >= 2);
+    let matches = sandbox.grepAllowedFiles(multiCharTokens, 16);
+    if (matches.length < 4) {
+      const singleCjk = grepTokens.filter((t) => t.length === 1);
+      if (singleCjk.length > 0) {
+        for (const rel of allowedFiles.slice(0, 60)) {
+          if (matches.length >= 16) break;
+          const r = sandbox.readAllowedFile(rel);
+          if (!r) continue;
+          const lines = r.content.split("\n");
+          for (let i = 0; i < lines.length; i++) {
+            const line = lines[i]!;
+            if (singleCjk.some((ch) => line.includes(ch)) && !matches.some((m) => m.file === rel && m.line === i + 1)) {
+              matches.push({
+                file: rel,
+                line: i + 1,
+                text: lines
+                  .slice(i, Math.min(lines.length, i + 3))
+                  .map((l) => l.trim())
+                  .filter(Boolean)
+                  .join("  ⏎  ")
+                  .slice(0, 320),
+              });
+              if (matches.length >= 16) break;
+            }
+          }
+        }
+      }
+    }
     for (const m of matches) filesRead.add(m.file);
 
-    rawAnswer = [
-      `### Local Read-Only Snapshot (\`builtin_ro\`)`,
-      `- **Branch**: \`${branch || "unknown"}\``,
-      `- **Allowed Files Inspected**: ${allowedFiles.length} total, ${filesRead.size} matched`,
-      ``,
-      `#### Keyword Matches (${tokens.join(", ") || "none"})`,
-      ...(matches.length > 0
-        ? matches.map((m) => `- \`${m.file}:${m.line}\` — \`${m.text}\``)
-        : [`- No direct matches found inside allowed paths.`]),
-      ``,
-      `#### Recent Commits`,
-      "```text",
-      gitLog || "(no git log)",
-      "```",
-      ``,
-      `#### Working Tree Status`,
-      "```text",
-      gitStatus || "(clean)",
-      "```",
-    ].join("\n");
+    // Build concise file catalog & content digest so overview questions ("有什么好酒" / "what docs exist") return real content!
+    const digestEntries: string[] = [];
+    const prioritizeDocs = [...allowedFiles].sort((a, b) => {
+      const aMd = /\.(md|mdx|txt)$/i.test(a) ? 0 : 1;
+      const bMd = /\.(md|mdx|txt)$/i.test(b) ? 0 : 1;
+      return aMd - bMd || a.localeCompare(b);
+    });
+    const maxDigestFiles = matches.length === 0 ? 14 : 8;
+    for (const rel of prioritizeDocs.slice(0, maxDigestFiles)) {
+      const r = sandbox.readAllowedFile(rel);
+      if (!r) continue;
+      preRedacted += r.redactedCount;
+      filesRead.add(rel);
+      const nonEmpty = r.content
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => Boolean(l) && l !== "---");
+      const h1 = nonEmpty.find((l) => /^#\s+/.test(l))?.replace(/^#+\s+/, "");
+      const subHeadings = nonEmpty
+        .filter((l) => /^#{2,3}\s+/.test(l))
+        .slice(0, 4)
+        .map((l) => l.replace(/^#+\s+/, ""));
+      const previewLine = nonEmpty
+        .find((l) => !l.startsWith("#") && !l.startsWith("|---") && l.length >= 4)
+        ?.slice(0, 160);
+      const parts = [
+        `- **\`${rel}\`**${h1 ? ` — **${h1}**` : ""}`,
+        subHeadings.length > 0 ? `  - Sections: ${subHeadings.join(" · ")}` : "",
+        previewLine ? `  - Excerpt: ${previewLine}` : "",
+      ].filter(Boolean);
+      digestEntries.push(parts.join("\n"));
+    }
+
+    const sections: string[] = [
+      `### Local Read-Only Snapshot (\`builtin_ro\` · ${allowedFiles.length} allowed file${allowedFiles.length === 1 ? "" : "s"}${branch ? ` · branch \`${branch}\`` : ""})`,
+    ];
+
+    if (allowedFiles.length === 0) {
+      sections.push(
+        ``,
+        `> No readable files matched \`filesystem.allow\` (${policy.filesystem.allow.join(", ") || "empty"}). Check \`policy.yaml\` paths relative to \`repo_root\`.`
+      );
+    } else {
+      if (matches.length > 0) {
+        sections.push(
+          ``,
+          `#### Matched Lines (${tokens.join(", ")})`,
+          ...matches.map((m) => `- \`${m.file}:${m.line}\` — ${m.text}`)
+        );
+      }
+      if (digestEntries.length > 0) {
+        sections.push(
+          ``,
+          `#### Allowed Files & Summary${allowedFiles.length > digestEntries.length ? ` (showing ${digestEntries.length} of ${allowedFiles.length})` : ""}`,
+          ...digestEntries
+        );
+      }
+    }
+
+    if (asksGit) {
+      sections.push(
+        ``,
+        `#### Git History & Status`,
+        "```text",
+        gitLog || "(no git log)",
+        gitStatus ? `\n${gitStatus}` : "",
+        "```"
+      );
+    }
+
+    rawAnswer = sections.join("\n");
   } else {
     const cleanroom = materializeCleanroomSnapshot(sandbox);
     preRedacted += cleanroom.preRedactedCount;
@@ -152,6 +265,7 @@ export async function runReadOnlyBackend(
         cwd: cleanroom.dir,
         timeout: 75_000,
         maxBuffer: 2 * 1024 * 1024,
+        windowsHide: true,
         env: buildSanitizedCliEnv(policy),
       };
 

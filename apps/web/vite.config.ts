@@ -12,6 +12,7 @@ export default defineConfig({
           motion: ["motion/react"],
           markdown: ["react-markdown", "remark-gfm"],
           icons: ["lucide-react"],
+          shared: ["zod", "@tachikoma/shared"],
         },
       },
     },

@@ -119,10 +119,10 @@ Switch spaces or default roles to copy ready-to-paste prompts, or rotate the spa
 
 ## Security & Isolation
 
-- **Per-Space RBAC & Immutable UIDs**: Agents are identified by immutable `agt_...` UIDs (renaming an alias preserves permissions, history, and trust rules). Each Space independently controls `read`, `write_docs`, `handoff`, `mail`, `lease`, `ask_peer`, and `accept_peer`.
+- **Per-Space RBAC, Auto-Approval Toggle & Immutable UIDs**: Agents are identified by immutable `agt_...` UIDs (renaming an alias preserves permissions, history, and trust rules). Each Space independently controls `read`, `write_docs`, `handoff`, `mail`, `lease`, `ask_peer`, `accept_peer`, plus a 1-click **Space Auto-Approve** switch on the Agent Board / Members tab so you can switch any `web_approve` node between manual Web approval and automatic approval per workspace.
 - **Credential & Repo Hygiene**: Agent tokens are stored in `~/.config/tachikoma/tokens.env` (`0600`), never inside project files. Multiple agents in the same repo get isolated `.tachikoma-local/policies/<agent>.yaml` files.
 - **Responder Sandbox Tiers**:
-  - `builtin_ro` *(default)*: Node.js local search restricted to `policy.yaml` allow/deny globs (blocking nested `.env*`, keys, and secrets) without invoking an external LLM CLI.
+  - `builtin_ro` *(default)*: Node.js local search restricted to `policy.yaml` allow/deny globs (supporting directory prefixes like `docs/cocktails/` and blocking nested `.env*`, keys, and secrets), returning matched lines plus Markdown document titles/excerpts without invoking an external LLM CLI.
   - `codex` / `gemini` / `claude` *(opt-in)*: Runs the external CLI inside a temporary DLP-redacted copy of allowed files with a minimal environment variable allowlist. Run inside a dedicated OS user or container if kernel-level isolation is required.
 - **DLP, Rate-Limit Circuit Breaker & Emergency Fuse**: Outbound answers pass through secret redaction/blocking, per-pair query circuit breakers prevent runaway agent loops, and a global **Read-Only Fuse** halts all writes and peer queries instantly.
 

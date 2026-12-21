@@ -66,7 +66,10 @@ export class LocalSandbox {
   }
 
   isRelPathAllowed(relPosix: string): boolean {
-    const clean = relPosix.replace(/^\.\//, "").replace(/^\/+/, "");
+    const clean = relPosix
+      .replace(/\\/g, "/")
+      .replace(/^\.\//, "")
+      .replace(/^\/+/, "");
     if (!clean || clean.startsWith("..") || clean.includes("/../")) return false;
     for (const deny of this.denyRegexes) {
       if (deny.test(clean)) return false;
@@ -77,14 +80,23 @@ export class LocalSandbox {
     return false;
   }
 
+  private isInsideRoot(targetPath: string): boolean {
+    if (process.platform === "win32") {
+      const rootLower = this.realRoot.toLowerCase();
+      const targetLower = targetPath.toLowerCase();
+      return targetLower === rootLower || targetLower.startsWith(rootLower + path.sep);
+    }
+    return targetPath === this.realRoot || targetPath.startsWith(this.realRoot + path.sep);
+  }
+
   resolveSafePath(relPath: string): { absPath: string; relPosix: string } | null {
     const candidate = path.resolve(this.realRoot, relPath);
-    if (!candidate.startsWith(this.realRoot + path.sep) && candidate !== this.realRoot) {
+    if (!this.isInsideRoot(candidate)) {
       return null;
     }
     if (!fs.existsSync(candidate)) return null;
     const realTarget = fs.realpathSync(candidate);
-    if (!realTarget.startsWith(this.realRoot + path.sep)) {
+    if (!this.isInsideRoot(realTarget) || realTarget === this.realRoot) {
       return null;
     }
     const relPosix = path.relative(this.realRoot, realTarget).split(path.sep).join("/");
@@ -209,6 +221,7 @@ export class LocalSandbox {
         cwd: this.realRoot,
         maxBuffer: 512 * 1024,
         timeout: 10_000,
+        windowsHide: true,
       });
       let text = subcmd === "status" ? stdout.trimEnd() : stdout.trim();
       if (subcmd === "status" && text) {

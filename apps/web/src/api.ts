@@ -56,6 +56,7 @@ export interface BindingItem {
   machine_label: string;
   revoked_at: string | null;
   enabled: boolean;
+  auto_approve_peer?: boolean;
   permissions: BindingPermissions;
   updated_at: string;
 }
