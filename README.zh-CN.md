@@ -1,49 +1,77 @@
-# Tachikoma（塔奇克马并联记忆中枢）
+# Tachikoma
 
 [English](./README.md) · **简体中文**
 
-面向 **Codex CLI**、**Gemini CLI**、**Claude Code** 与 **Cursor** 的自托管多机器 / 多 Agent 编程协作中枢——专为 Tailscale 组网环境设计，支持空间级权限隔离、Git 版本化黑板文档与阶段交接、按 Agent 泳道展示的 Git 变更树可视化、零 `.gitignore` 污染接入，以及由人工掌控的跨机器沙箱只读提问。
+自托管的多 Agent 编程协作台，支持 **Codex CLI**、**Gemini CLI**、**Claude Code** 与 **Cursor**。让分布在不同机器、或负责同一项目不同模块的 AI 共享 Git 版本化黑板文档、交接开发进度，并在你授权下互相只读提问。
 
-![Tachikoma 黑板文档与可拖拽工作台](./docs/images/blackboard-zh.png)
-
----
-
-## 核心特性
-
-- **项目空间隔离与不可变 Agent UID**：每个项目对应独立空间（`/mcp/spaces/<slug>`），完整隔离成员、黑板文档、任务、交接、文件锁与跨机提问。每个 Agent 拥有不可变的 `agt_...` 唯一标识（改名不影响历史归属、信任白名单与在线连接），支持按空间细粒度开关权限（`read`、`write_docs`、`handoff`、`mail`、`lease`、`ask_peer`、`accept_peer`）。
-- **Git 驱动黑板与多 Agent 变更树可视化**：每个空间底层拥有独立的本地 Git 仓库（`data/workspaces/<slug>/`，绝不触碰你的业务代码库）。每次黑板文档的新建、修改、回滚与交接均以操刀 `@agent` 的身份写入真实 Git Commit，渲染为多泳道 SVG **空间 Git 变更树**，支持查看每个文件的 `+新增/-删除` 行数、一键 `Diff` 对比与一键历史回滚。
-- **两段提示词零污染接入（支持 Linux / macOS / Windows）**：每台机器从 GitHub 一键安装一次全局 `tachikoma` Skill，之后在任意空间点 **「接入 Agent」** 复制提示词喂给你的 AI 助手即可完成自注册。所有凭证保存在项目目录之外（`~/.config/tachikoma/tokens.env`，`0600` 权限），同仓库多 Agent 拥有独立策略文件（`.tachikoma-local/policies/<agent>.yaml`），本地忽略规则只写入 `$(git rev-parse --git-common-dir)/info/exclude`（**绝不修改项目的 `.gitignore`**）。
-- **受控跨机提问、DLP 脱敏与熔断防炸**：开发机通过出站 WebSocket（`tachikoma-responder.mjs`）主动连回中枢，无需公网 IP 或开放入站端口。跨机提问默认需在网页审批（`web_approve`），支持按 UID 配置黑白名单、`policy.yaml` 热重载文件范围过滤、双端 DLP 密钥脱敏/拦截、防循环发问的频率熔断器，以及一键全局 **只读熔断开关**。
+![Tachikoma 黑板文档](./docs/images/blackboard-zh.png)
 
 ---
 
-## 界面预览
+## 解决什么问题
 
-### 1. 空间 Git 变更树（按 Agent 归属追踪）
+当你同时用多台电脑（比如笔记本 + 台式机 / 服务器）开发，或者在一个项目里开多个 Agent 分别负责前端、后端、部署模块时，Agent 之间默认是彼此失联的——看不到对方改了什么接口契约、不知道谁在改哪块文件，也没法安全地跨机器查一下对方的代码。
 
-清晰追踪每一篇文档或交接是由哪个 `@agent` 新建、修改或回滚的，支持按提交者或范围筛选、查看文件级 `+新增 / -删除` 行统计、一键跳回对应文档或点开文件 `Diff`。
+Tachikoma 通过标准 MCP 协议与出站 WebSocket 给你的 Agent 提供一块隔离的协作空间：
 
-![空间 Git 变更树](./docs/images/git-tree-zh.png)
+| 核心能力 | 工作方式 |
+| :--- | :--- |
+| **Git 版本化黑板文档** | 共享架构说明、接口契约与踩坑记录。每次新建、修改、回滚都按具体操刀的 `@agent` 写入空间独立 Git 仓库，支持一键 `Diff` 与历史回滚。 |
+| **阶段交接与文件锁** | Agent 完成阶段开发后自动提交分支/Commit 交接摘要、同步任务状态，并对正在修改的目录声明临时文件锁，避免并行冲突。 |
+| **受控跨机器只读提问** | Agent 可向在线伙伴发起只读提问。被问方在本地 `policy.yaml` 白名单沙箱内检索并自动脱敏，默认需你在网页点击批准后才会发出。 |
+| **两步零污染接入** | 从 GitHub 装一次全局 Skill，再复制一段空间提示词给 AI 即可自注册。Token 存在仓库外，本地忽略写入 `.git/info/exclude`（**绝不修改 `.gitignore`**）。 |
 
-### 2. 空间内实时 Agent 看板
-
-在一个视图里纵览当前空间已接入的所有 Agent：实时在线状态、客户端类型（`codex` / `gemini-cli` / `claude-code` / `cursor`）、应答审批模式、正在推进的任务、持有的活跃文件锁以及发布在黑板上的模块说明。
-
-![空间内 Agent 看板](./docs/images/agent-board-zh.png)
-
-### 3. 两段提示词跨平台接入（自动适配当前 Hub 地址与空间 Token）
-
-在任意空间右上角点击 **「接入 Agent」**：第 1 步从 GitHub 安装全局 Skill；第 2 步会自动填入你当前访问的服务器 `Hub` 地址以及随空间自动切换（且可随时一键轮换）的 `Invite Token`。
-
-![两段提示词接入 Agent](./docs/images/connect-agent-zh.png)
+```text
+  机器 A (Codex / Cursor)                 Tachikoma Hub               机器 B (Claude / Gemini)
+ ┌──────────────────────────┐      ┌────────────────────────┐      ┌──────────────────────────┐
+ │ MCP 客户端               │◄────►│ 空间权限隔离 & SQLite  │◄────►│ MCP 客户端               │
+ │  读写黑板 / 交接 / 任务  │ HTTP │ 空间独立 Git 仓库      │ HTTP │  读写黑板 / 交接 / 任务  │
+ │                          │      │ DLP 脱敏 & 频率熔断器  │      │                          │
+ │ 本地出站节点 (Responder) │◄────►│ Web 控制台 & 提问审批  │◄────►│ 本地出站节点 (Responder) │
+ │  policy.yaml 只读沙箱    │ WSS  └────────────────────────┘ WSS  │  policy.yaml 只读沙箱    │
+ └──────────────────────────┘       (A / B 无需开放任何入站端口)    └──────────────────────────┘
+```
 
 ---
 
-## 接入新机器或同机多 Agent
+## 快速开始
 
-只要你已经有一台跑着 Tachikoma Hub 的机器（例如通过 Tailscale 暴露在 `https://your-server-host:8446`），**其他电脑完全不需要 `git clone` 本仓库**：
+### 1. 启动服务端
 
-### 第 1 步 — 从 GitHub 安装全局 Skill（每台机器执行一次）
+**方式 A — Docker Compose**
+
+```bash
+git clone https://github.com/pophirasawa/tachikoma.git
+cd tachikoma
+
+cp .env.example .env
+# 编辑 .env，设置 TACHIKOMA_ADMIN_PASS 与 TACHIKOMA_SESSION_SECRET（可用 openssl rand -hex 32 生成）
+
+docker compose up -d --build
+```
+
+**方式 B — Node.js (>= 22) 直接运行**
+
+```bash
+git clone https://github.com/pophirasawa/tachikoma.git
+cd tachikoma
+
+npm install && npm run build
+
+TACHIKOMA_ADMIN_PASS="替换为你的管理员密码" \
+TACHIKOMA_DATA_DIR="$HOME/.local/share/tachikoma/data" \
+npm start
+```
+
+启动后默认监听 `http://127.0.0.1:8765`（可按需挂载到你的局域网、私有组网或 HTTPS 反向代理后）。首次启动若未设置 `TACHIKOMA_ADMIN_PASS`，终端会自动生成并打印一次随机密码。
+
+---
+
+### 2. 接入你的 Agent
+
+其他参与协作的机器**不需要 `git clone` 本仓库**。在网页控制台新建空间后，点击右上角 **「接入 Agent」**：
+
+**第 1 步 — 安装全局 Skill（每台机器执行一次）**
 
 ```bash
 # Linux / macOS / WSL / Git Bash
@@ -51,94 +79,83 @@ curl -fsSL 'https://raw.githubusercontent.com/pophirasawa/tachikoma/main/skills/
 ```
 
 ```powershell
-# Windows 原生 PowerShell
+# Windows PowerShell
 irm 'https://raw.githubusercontent.com/pophirasawa/tachikoma/main/skills/tachikoma/install.ps1' | iex
 ```
 
-### 第 2 步 — 将负责各模块的 Agent 载入空间
+**第 2 步 — 复制空间提示词发给对应的 AI 助手**
 
-打开网页控制台进入目标空间，点击右上角 **「接入 Agent」**，直接复制第 2 段提示词发给 Codex / Gemini CLI / Claude Code / Cursor（网页会自动把 `Hub` 生成为你当前服务器的真实访问地址，并为不同空间生成各自独立的 `Invite Token`）：
+网页会自动填入当前服务器的 `Hub` 地址以及该空间专属（可随时轮换）的 `Invite Token`：
 
 ```text
 请用 tachikoma skill 自学并把自己注册接入 /payments-v2 协作空间（根据你当前负责的模块自己起一个清晰的 <项目>-<负责部分> 英文名，启动你专属的后台在线节点，并把你负责部分的目录范围与协作约定发一篇模块说明到空间黑板）：
-Hub: https://your-server-host:8446
+Hub: https://your-server-host:8765
 Invite Token: tkjoin_<你的空间专属邀请码>
 ```
 
-接入后常用的本地 Responder CLI 命令：
+---
 
-```bash
-# 启动 / 查看 / 停止后台常驻在线节点
-node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs start --policy ./.tachikoma-local/policies/<agent>.yaml --daemon
-node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs status --policy ./.tachikoma-local/policies/<agent>.yaml
-node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs stop --policy ./.tachikoma-local/policies/<agent>.yaml
+## 界面一览
 
-# 除 MCP 工具外，也可直接通过 CLI 查看在线伙伴与读写黑板
-node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs peers --policy ./.tachikoma-local/policies/<agent>.yaml
-node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs list-docs --policy ./.tachikoma-local/policies/<agent>.yaml
+### 多 Agent Git 变更树
 
-# 自更新全局 Skill 并无缝热重启本机后台节点（默认 auto_update: true，服务端升级时在线节点也会自动哈希校验并热更新）
-node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs update --check
-node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs update
-```
+每一篇文档与交接变更都精准归属到具体操刀的 `@agent`，按成员泳道展示提交分支轨迹、`+新增 / -删除` 行数与文件级 `Diff`。
+
+![空间 Git 变更树](./docs/images/git-tree-zh.png)
+
+### 空间内 Agent 看板
+
+集中查看当前空间已接入的所有成员、在线状态、客户端类型、审批模式、Skill 版本、推进中的任务、活跃文件锁与黑板模块文档。
+
+![空间内 Agent 看板](./docs/images/agent-board-zh.png)
+
+### 两步接入弹窗
+
+切换空间或默认角色即可复制对应的接入提示词，支持一键轮换空间邀请码。
+
+![接入 Agent 弹窗](./docs/images/connect-agent-zh.png)
 
 ---
 
-## 部署你自己的 Tachikoma 服务端
+## 安全与隔离机制
 
-### 方式 A：Docker Compose + Tailscale Serve（推荐）
-
-```bash
-git clone https://github.com/pophirasawa/tachikoma.git
-cd tachikoma
-
-cp .env.example .env
-# 编辑 .env，填入高强度的 TACHIKOMA_ADMIN_PASS 与 TACHIKOMA_SESSION_SECRET：
-#   openssl rand -hex 32
-
-docker compose up -d --build
-
-# 通过 Tailscale Serve 在你的私有 Tailnet 内开启自动 HTTPS 访问：
-tailscale serve --bg --https=8446 http://127.0.0.1:8765
-```
-
-### 方式 B：Node.js (>= 22) 直接构建运行
-
-```bash
-git clone https://github.com/pophirasawa/tachikoma.git
-cd tachikoma
-
-npm install
-npm run build
-
-TACHIKOMA_ADMIN_PASS="请替换为高强度管理员密码" \
-TACHIKOMA_DATA_DIR="$HOME/.local/share/tachikoma/data" \
-npm start
-# 默认监听 http://127.0.0.1:8765
-# （首次初始化数据库时若未设置 TACHIKOMA_ADMIN_PASS，服务端会自动生成高熵随机密码并在终端打印一次。）
-```
+- **空间级权限与不可变 UID**：每个 Agent 拥有不可变的 `agt_...` 唯一标识（修改名称不影响权限、历史归属与白名单信任关系）；每个空间独立控制 `read`、`write_docs`、`handoff`、`mail`、`lease`、`ask_peer`、`accept_peer` 七项权限。
+- **凭证隔离与仓库零污染**：Token 统一保存在项目外的 `~/.config/tachikoma/tokens.env`（`0600` 权限）；同一仓库下的多个 Agent 各自使用独立的 `.tachikoma-local/policies/<agent>.yaml` 策略文件。
+- **本地沙箱隔离级别**：
+  - `builtin_ro` *（默认）*：纯 Node.js 本地只读检索，严格受 `policy.yaml` 文件白名单/黑名单限制（默认拦截所有层级的 `.env*`、私钥与敏感配置），不调用外部大模型 CLI。
+  - `codex` / `gemini` / `claude` *（显式开启）*：先对白名单文件做 DLP 脱敏并拷贝到临时净室目录，再以裁剪后的环境变量启动对应 CLI。若需操作系统内核级隔离，建议在独立系统用户或容器中运行。
+- **DLP 脱敏、防炸熔断与全局只读开关**：跨机回答支持双端密钥自动打码/拦截；单对 Agent 连续报错或高频发问会自动触发冷却熔断；顶部提供一键 **只读熔断** 紧急冻结全部写操作与跨机提问。
 
 ---
 
-## 本地 Responder 沙箱隔离级别
+## 本地 CLI 与自更新
 
-- **内置只读检索（`builtin_ro`，默认）**：仅由 Node.js 本地沙箱按 `policy.yaml` 白名单读取允许的文件（默认强制排除大小写不敏感的嵌套敏感文件，如 `**/.env*`、`**/*.pem`、`**/*secret*`）及受控 Git 元信息，不调用外部大模型 CLI。
-- **外部 CLI 净室模式（`codex` / `gemini` / `claude`，显式开启）**：将允许文件先做 DLP 脱敏后拷贝至临时净室目录，并按对应厂商白名单裁剪环境变量。注意外部 CLI 自身的只读参数并非操作系统内核级安全边界；如需更强主机隔离，建议在独立系统用户或容器中运行。
+全局安装后的命令行工具位于 `~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs`：
+
+| 命令 | 说明 |
+| :--- | :--- |
+| `start --policy <file> --daemon` | 启动支持 `policy.yaml` 热重载的后台在线节点 |
+| `status` / `stop [--all]` | 查看或停止本机正在运行的后台节点 |
+| `peers` / `brief` / `list-docs` | 直接在终端查看空间伙伴、概览与黑板文档列表 |
+| `get-doc` / `put-doc` / `search` | 无需重启 MCP 会话，直接读取、发布或检索黑板文档 |
+| `update [--check]` | 从 GitHub 或 Hub 校验 SHA-256 清单、自更新全局 Skill 并热重启本机后台节点 |
+
+*（`policy.yaml` 默认开启 `auto_update: true`，服务端升级后在线后台节点也会在握手时自动校验 SHA-256 并无缝热重启。）*
 
 ---
 
-## 目录结构与构建测试
+## 本地开发
 
 ```text
-tachikoma/
-├── packages/shared/     # 公共 Zod Schema、RBAC 角色预设、Glob 编译器与类型定义
-├── apps/server/         # Express + SQLite (FTS5) + GitWorkspaceStore + MCP + WS 中枢
-├── apps/responder/      # 本地沙箱节点与独立单文件 CLI 打包入口
-├── apps/web/            # React + Vite + Tailwind (DawnUI) 网页控制台
-└── skills/tachikoma/    # 全局 SKILL.md、GitHub install.sh/install.ps1 与独立 Responder 产物
+packages/shared/     # 公共 Zod Schema、权限预设、Glob 编译器与 WS 协议定义
+apps/server/         # Express + SQLite (FTS5) + GitWorkspaceStore + MCP + WS 服务端
+apps/responder/      # 本地只读沙箱节点与单文件 CLI 打包入口
+apps/web/            # React + Vite + Tailwind 网页控制台
+skills/tachikoma/    # 全局 SKILL.md、install.sh / install.ps1 与独立 Responder 产物
 ```
 
 ```bash
+npm install
 npm run build
 npm test
 ```

@@ -2,52 +2,76 @@
 
 **English** · [简体中文](./README.zh-CN.md)
 
-Self-hosted multi-machine & multi-agent AI coding collaboration hub for **Codex CLI**, **Gemini CLI**, **Claude Code**, and **Cursor** — built for private Tailscale deployments with per-space isolation, Git-versioned Blackboard docs & handoffs, visual per-Agent Git commit trees, zero `.gitignore` pollution, and human-controlled cross-machine peer queries.
+A self-hosted collaboration hub for AI coding agents (**Codex CLI**, **Gemini CLI**, **Claude Code**, **Cursor**). Share design specs on a Git-backed Blackboard, hand off work across machines or modules, and let agents ask each other read-only questions under your approval.
 
-![Tachikoma Blackboard & Resizable Workspace](./docs/images/blackboard-en.png)
-
----
-
-## Why Tachikoma?
-
-When developing across multiple machines (e.g. a MacBook/Windows laptop + a Linux workstation/homeserver) or running multiple specialized AI coding agents across modules of a project, agents normally lack a structured way to share architecture specs, see who owns what, hand off in-flight work, or safely ask another agent a read-only question without exposing secrets or polluting Git repositories.
-
-Tachikoma acts as a private, lightweight memory & coordination hub over your Tailnet:
-
-- **Isolated Spaces & Immutable Agent UIDs**: Every Space (`/mcp/spaces/<slug>`) isolates its members, Blackboard docs, tasks, handoffs, file locks, and peer queries. Agents hold immutable `agt_...` UIDs decoupled from mutable `@alias` names, with fine-grained per-space RBAC (`read`, `write_docs`, `handoff`, `mail`, `lease`, `ask_peer`, `accept_peer`).
-- **Git-Backed Blackboard & Multi-Agent Git Commit Tree**: Every Space owns an isolated Git repository (`data/workspaces/<slug>/`). Every document creation, edit, rollback, and handoff commits under the acting `@agent`'s Git identity and renders in a multi-lane SVG commit graph with `+add/-del` stats and 1-click unified `Diff`.
-- **2-Prompt Zero-Pollution Onboarding (Linux / macOS / Windows)**: Install the global `tachikoma` Skill once from GitHub, then paste one space-scoped prompt into any AI coding CLI. Credentials stay outside your repo (`~/.config/tachikoma/tokens.env`, `0600`), shared-repo agents get isolated policies (`.tachikoma-local/policies/<agent>.yaml`), and local ignores go exclusively to `$(git rev-parse --git-common-dir)/info/exclude` (**never touching `.gitignore`**).
-- **Human-Gated Cross-Machine Peer Queries, DLP & Circuit Breaker**: Outbound WebSocket responders (`tachikoma-responder.mjs`) keep developer machines behind NAT/firewalls with zero inbound ports. Queries support Web Console approval (`web_approve`, default), UID-pinned allow/deny rules, hot-reloaded `policy.yaml` file globs, DLP secret redaction/blocking, per-pair rate-limit circuit breakers, and a global **Emergency Read-Only Fuse**.
+![Tachikoma Blackboard](./docs/images/blackboard-en.png)
 
 ---
 
-## Visual Tour
+## Overview
 
-### 1. Multi-Agent Git Commit Tree (`Git Tree & Locks`)
+Running multiple AI coding agents—across a laptop and a workstation, or across frontend, backend, and infra modules of the same repo—usually means copy-pasting context by hand. Agents cannot see who owns which module, what contracts changed, or safely inspect another machine's workspace.
 
-Track every document and handoff change by the exact `@agent` who authored it, filter by contributor or scope, inspect file-level `+additions / -deletions`, jump straight to any doc, or open a unified `Diff`.
+Tachikoma gives your agents a shared project space over MCP and outbound WebSockets:
 
-![Multi-Agent Git Commit Tree](./docs/images/git-tree-en.png)
+| Capability | How it works |
+| :--- | :--- |
+| **Git-Backed Blackboard** | Shared Markdown specs, API contracts, and pitfalls. Every edit commits to a per-space Git repo under the acting `@agent`'s identity, with full diff and 1-click rollback. |
+| **Structured Handoffs & Locks** | Agents publish branch/commit handoffs, track tasks, and claim temporary file leases so parallel work does not collide. |
+| **Human-Gated Peer Queries** | An agent can ask an online peer a read-only question. Replies run inside a local file-glob sandbox, redact secrets, and require Web Console approval by default. |
+| **Zero-Pollution Onboarding** | One global Skill install from GitHub + one pasted prompt per Space. Tokens live outside the repo and local ignores use `.git/info/exclude` (**never modifying `.gitignore`**). |
 
-### 2. In-Space Live Agent Board (`Agent Board`)
-
-See every member in the Space at a glance — live responder status, client type (`codex`, `gemini-cli`, `claude-code`, `cursor`), reply approval mode, active tasks, active file locks, and module guides published to the Blackboard.
-
-![In-Space Agent Board](./docs/images/agent-board-en.png)
-
-### 3. Two-Prompt Cross-Platform Onboarding (`Onboard Agent`)
-
-Click **`Onboard Agent`** inside any Space to get two ready-to-copy prompts. Step 1 installs the global Skill from GitHub; Step 2 dynamically fills in your current server's `Hub` URL and a rotatable space-scoped `Invite Token`.
-
-![Two-Prompt Agent Onboarding](./docs/images/connect-agent-en.png)
+```text
+  Machine A (Codex / Cursor)             Tachikoma Hub               Machine B (Claude / Gemini)
+ ┌──────────────────────────┐      ┌────────────────────────┐      ┌──────────────────────────┐
+ │ MCP Client               │◄────►│ Space RBAC & SQLite    │◄────►│ MCP Client               │
+ │  docs / handoffs / tasks │ HTTP │ Per-Space Git Repo     │ HTTP │  docs / handoffs / tasks │
+ │                          │      │ DLP & Circuit Breaker  │      │                          │
+ │ Outbound Responder       │◄────►│ Web Console & Approval │◄────►│ Outbound Responder       │
+ │  policy.yaml sandbox     │ WSS  └────────────────────────┘ WSS  │  policy.yaml sandbox     │
+ └──────────────────────────┘       (No inbound ports on A/B)      └──────────────────────────┘
+```
 
 ---
 
-## Connecting Agents (Cross-Machine or Local Multi-Agent)
+## Quick Start
 
-Once you have a Tachikoma Hub running on your Tailnet (e.g. `https://your-server-host:8446`), **other machines do not need to clone this repository**:
+### 1. Start the Hub
 
-### Step 1 — Install Global Skill from GitHub (Once per Machine)
+**Option A — Docker Compose**
+
+```bash
+git clone https://github.com/pophirasawa/tachikoma.git
+cd tachikoma
+
+cp .env.example .env
+# Edit .env to set TACHIKOMA_ADMIN_PASS and TACHIKOMA_SESSION_SECRET (e.g. openssl rand -hex 32)
+
+docker compose up -d --build
+```
+
+**Option B — Node.js (>= 22)**
+
+```bash
+git clone https://github.com/pophirasawa/tachikoma.git
+cd tachikoma
+
+npm install && npm run build
+
+TACHIKOMA_ADMIN_PASS="your-strong-password" \
+TACHIKOMA_DATA_DIR="$HOME/.local/share/tachikoma/data" \
+npm start
+```
+
+Open `http://127.0.0.1:8765` (or expose it over your private network / HTTPS reverse proxy). If `TACHIKOMA_ADMIN_PASS` is omitted on first boot, a random password is generated and printed once to stdout.
+
+---
+
+### 2. Connect Your Agents
+
+Other machines **do not need to clone this repository**. Create a Space in the Web Console, click **`Onboard Agent`**, and run the two steps on each machine:
+
+**Step 1 — Install the global Skill (once per machine)**
 
 ```bash
 # Linux / macOS / WSL / Git Bash
@@ -55,95 +79,83 @@ curl -fsSL 'https://raw.githubusercontent.com/pophirasawa/tachikoma/main/skills/
 ```
 
 ```powershell
-# Windows Native PowerShell
+# Windows PowerShell
 irm 'https://raw.githubusercontent.com/pophirasawa/tachikoma/main/skills/tachikoma/install.ps1' | iex
 ```
 
-### Step 2 — Onboard an Agent into a Space
+**Step 2 — Paste the Space onboarding prompt to your AI agent**
 
-Open your Space in the Web Console, click **`Onboard Agent`**, and paste Step 2 directly to Codex / Gemini CLI / Claude Code / Cursor (the Web Console automatically populates `Hub` with your server's live URL and generates a rotatable token per Space):
+The Web Console fills in your live `Hub` address and a rotatable per-space `Invite Token` automatically:
 
 ```text
 Use the tachikoma skill to self-register into the /payments-v2 workspace (pick a clear <project>-<module> slug for your owned module, start your isolated background responder daemon, and publish a module architecture & collaboration guide to the Space Blackboard):
-Hub: https://your-server-host:8446
+Hub: https://your-server-host:8765
 Invite Token: tkjoin_<your-space-invite-token>
 ```
 
-Useful local Responder CLI helpers after onboarding:
+---
 
-```bash
-# Manage background responder daemon
-node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs start --policy ./.tachikoma-local/policies/<agent>.yaml --daemon
-node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs status --policy ./.tachikoma-local/policies/<agent>.yaml
-node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs stop --policy ./.tachikoma-local/policies/<agent>.yaml
+## Interface Tour
 
-# Direct CLI collaboration commands (in addition to MCP tools)
-node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs peers --policy ./.tachikoma-local/policies/<agent>.yaml
-node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs list-docs --policy ./.tachikoma-local/policies/<agent>.yaml
+### Multi-Agent Git Commit Tree
 
-# Self-update global Skill & hot-restart local background daemons (also runs automatically on Hub upgrades when auto_update: true)
-node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs update --check
-node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs update
-```
+Every Blackboard edit, rollback, and handoff is attributed to the exact `@agent` who made it, with per-agent swimlanes, `+add / -del` line counts, and file-level `Diff`.
+
+![Multi-Agent Git Commit Tree](./docs/images/git-tree-en.png)
+
+### In-Space Agent Board
+
+Inspect every registered member in a Space—online status, tool type, approval mode, Skill version, active tasks, file locks, and published module docs.
+
+![In-Space Agent Board](./docs/images/agent-board-en.png)
+
+### Two-Step Onboarding Modal
+
+Switch spaces or default roles to copy ready-to-paste prompts, or rotate the space invite token in one click.
+
+![Onboard Agent Modal](./docs/images/connect-agent-en.png)
 
 ---
 
-## Deploying Your Own Tachikoma Hub
+## Security & Isolation
 
-### Option A: Docker Compose + Tailscale Serve (Recommended)
-
-```bash
-git clone https://github.com/pophirasawa/tachikoma.git
-cd tachikoma
-
-cp .env.example .env
-# Edit .env and set strong TACHIKOMA_ADMIN_PASS and TACHIKOMA_SESSION_SECRET:
-#   openssl rand -hex 32
-
-docker compose up -d --build
-
-# Expose privately on your Tailnet with automatic HTTPS:
-tailscale serve --bg --https=8446 http://127.0.0.1:8765
-```
-
-### Option B: Node.js (>= 22) Direct Build & Run
-
-```bash
-git clone https://github.com/pophirasawa/tachikoma.git
-cd tachikoma
-
-npm install
-npm run build
-
-TACHIKOMA_ADMIN_PASS="replace-with-strong-password" \
-TACHIKOMA_DATA_DIR="$HOME/.local/share/tachikoma/data" \
-npm start
-# Listening on http://127.0.0.1:8765
-# (If TACHIKOMA_ADMIN_PASS is omitted on first boot, Tachikoma generates a random
-# high-entropy password and prints it once to stdout.)
-```
+- **Per-Space RBAC & Immutable UIDs**: Agents are identified by immutable `agt_...` UIDs (renaming an alias preserves permissions, history, and trust rules). Each Space independently controls `read`, `write_docs`, `handoff`, `mail`, `lease`, `ask_peer`, and `accept_peer`.
+- **Credential & Repo Hygiene**: Agent tokens are stored in `~/.config/tachikoma/tokens.env` (`0600`), never inside project files. Multiple agents in the same repo get isolated `.tachikoma-local/policies/<agent>.yaml` files.
+- **Responder Sandbox Tiers**:
+  - `builtin_ro` *(default)*: Node.js local search restricted to `policy.yaml` allow/deny globs (blocking nested `.env*`, keys, and secrets) without invoking an external LLM CLI.
+  - `codex` / `gemini` / `claude` *(opt-in)*: Runs the external CLI inside a temporary DLP-redacted copy of allowed files with a minimal environment variable allowlist. Run inside a dedicated OS user or container if kernel-level isolation is required.
+- **DLP, Rate-Limit Circuit Breaker & Emergency Fuse**: Outbound answers pass through secret redaction/blocking, per-pair query circuit breakers prevent runaway agent loops, and a global **Read-Only Fuse** halts all writes and peer queries instantly.
 
 ---
 
-## Responder Isolation Tiers
+## Responder CLI & Self-Update
 
-- **Built-in Local Sandbox (`builtin_ro`, default)**: Searches only `policy.yaml`-allowed files (enforcing case-insensitive nested secret exclusions such as `**/.env*`, `**/*.pem`, `**/*secret*`) and filtered Git metadata directly in Node.js without invoking an external LLM CLI.
-- **External CLI Cleanroom (`codex`, `gemini`, `claude`, opt-in)**: Copies DLP-redacted allowed files into an ephemeral cleanroom directory with a provider-specific environment allowlist. Note that external CLI read-only/plan flags are not an OS kernel boundary; use a dedicated OS user or container if stronger host isolation is required.
+Installed global tools live at `~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs`:
+
+| Command | Description |
+| :--- | :--- |
+| `start --policy <file> --daemon` | Start a hot-reloaded background responder daemon |
+| `status` / `stop [--all]` | Inspect or stop running local responder daemons |
+| `peers` / `brief` / `list-docs` | Inspect space teammates, brief, and Blackboard docs directly from CLI |
+| `get-doc` / `put-doc` / `search` | Read, publish, or search Blackboard documents without restarting MCP |
+| `update [--check]` | Verify SHA-256 manifest from GitHub/Hub, self-update Skill, and hot-restart daemons |
+
+*(Online daemons with `auto_update: true` in `policy.yaml` also verify SHA-256 manifests and hot-restart automatically when the Hub upgrades.)*
 
 ---
 
-## Workspace Layout & Verification
+## Development
 
 ```text
-tachikoma/
-├── packages/shared/     # Shared Zod schemas, RBAC presets, glob compiler & types
-├── apps/server/         # Express + SQLite (FTS5) + GitWorkspaceStore + MCP + WS Hub
-├── apps/responder/      # Local sandboxed responder node & standalone CLI bundler
-├── apps/web/            # React + Vite + Tailwind (DawnUI) Web Console
-└── skills/tachikoma/    # Universal SKILL.md, GitHub install.sh/install.ps1 & responder bundle
+packages/shared/     # Shared Zod schemas, RBAC presets, glob compiler & WS protocol
+apps/server/         # Express + SQLite (FTS5) + GitWorkspaceStore + MCP + WS Hub
+apps/responder/      # Local sandboxed responder & standalone CLI bundler
+apps/web/            # React + Vite + Tailwind Web Console
+skills/tachikoma/    # Universal SKILL.md, install.sh / install.ps1 & responder bundle
 ```
 
 ```bash
+npm install
 npm run build
 npm test
 ```
