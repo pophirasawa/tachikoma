@@ -18,11 +18,16 @@ export interface TachikomaApp {
   services: HubServices;
   responderHub: ResponderHub;
   config: ServerConfig;
+  seededInitialAdmin: boolean;
   close: () => Promise<void>;
 }
 
 export function createTachikomaApp(overrides: Partial<ServerConfig> = {}): TachikomaApp {
   const config = loadConfig(overrides);
+  let hadExistingAdmin = false;
+  if (fs.existsSync(config.dbPath)) {
+    hadExistingAdmin = true;
+  }
   const db = openDatabase(config.dbPath, config.adminUsername, config.adminPassword);
   const spaceBySlug = db.prepare(`SELECT 1 FROM spaces WHERE slug = ?`);
   const git = new GitWorkspaceStore(config.workspacesDir, (slug) => Boolean(spaceBySlug.get(slug)));
@@ -83,6 +88,7 @@ export function createTachikomaApp(overrides: Partial<ServerConfig> = {}): Tachi
     services,
     responderHub,
     config,
+    seededInitialAdmin: !hadExistingAdmin,
     close: async () => {
       services.close();
       responderHub.close();

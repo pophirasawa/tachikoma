@@ -1,6 +1,6 @@
 # Tachikoma 工程协作与 Git 提交规范 (AGENTS.md)
 
-本文件为所有参与 `/workspace/tachikoma` 开发的工程师与 AI 编程助手（Codex / Gemini CLI / Claude Code / Cursor / Antigravity）必须严格遵守的项目准则。
+本文件为所有参与 Tachikoma 仓库开发的工程师与 AI 编程助手（Codex / Gemini CLI / Claude Code / Cursor / Antigravity）必须严格遵守的项目准则。
 
 ## 1. 强制 Git 版本管理与原子化提交
 

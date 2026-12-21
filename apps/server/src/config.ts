@@ -11,6 +11,7 @@ export interface ServerConfig {
   skillsDir: string;
   adminUsername: string;
   adminPassword: string;
+  generatedAdminPassword?: boolean;
   sessionSecret: string;
   publicBaseUrl: string;
 }
@@ -19,6 +20,12 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
   const dataDir = path.resolve(
     overrides.dataDir ?? process.env.TACHIKOMA_DATA_DIR ?? path.resolve(process.cwd(), "data")
   );
+  const explicitAdminPassword =
+    overrides.adminPassword ?? process.env.TACHIKOMA_ADMIN_PASS?.trim();
+  const generatedAdminPassword = !explicitAdminPassword;
+  const adminPassword =
+    explicitAdminPassword || crypto.randomBytes(18).toString("base64url");
+
   return {
     host: overrides.host ?? process.env.TACHIKOMA_HOST ?? "127.0.0.1",
     port: overrides.port ?? Number(process.env.TACHIKOMA_PORT ?? "8765"),
@@ -34,8 +41,8 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
       process.env.TACHIKOMA_SKILLS_DIR ??
       path.resolve(process.cwd(), "../../skills/tachikoma"),
     adminUsername: overrides.adminUsername ?? process.env.TACHIKOMA_ADMIN_USER ?? "admin",
-    adminPassword:
-      overrides.adminPassword ?? process.env.TACHIKOMA_ADMIN_PASS ?? crypto.randomBytes(18).toString("base64url"),
+    adminPassword,
+    generatedAdminPassword,
     sessionSecret:
       overrides.sessionSecret ??
       process.env.TACHIKOMA_SESSION_SECRET ??

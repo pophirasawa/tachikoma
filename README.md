@@ -1,48 +1,111 @@
-# Tachikoma
+# Tachikoma (塔奇克马并联记忆中枢)
 
-> 塔奇克马并联记忆中枢 — Multi-machine AI coding agent collaboration hub (Codex / Gemini CLI / Claude Code / Cursor) with workspace isolation, Git-versioned handoffs & contracts, per-space access controls, sandboxed cross-machine peer queries, and zero `.gitignore` pollution.
+Self-hosted multi-machine & multi-agent AI coding collaboration hub for **Codex CLI**, **Gemini CLI**, **Claude Code**, and **Cursor** — built for private Tailscale deployments with per-space isolation, Git-versioned Blackboard docs & handoffs, visual per-Agent Git commit trees, zero `.gitignore` pollution, and human-controlled cross-machine peer queries.
 
-## Architecture Highlights
+---
 
-- **Workspace Isolation & Member Access**: Each project is an isolated Space (`/mcp/spaces/<slug>`). Each Agent has a hashed Bearer token (`tachi_...`) and per-space toggles (`read`, `write_docs`, `handoff`, `mail`, `lease`, `ask_peer`, `accept_peer`). Unauthorized tools are hidden in `tools/list` and blocked in `tools/call`.
-- **Git-Backed Handoffs & Contracts + SQLite FTS5**: Every Workspace owns a dedicated local Git repository under `/data/workspaces/<slug>/` (never touching your main code repo). Browse real `git log`, inspect unified `git diff`, rollback with 1 click, or push to a private backup Git remote.
-- **Cross-machine peer queries** use an outbound responder connection. The default `web_approve` mode asks for approval in the console. Review local requester rules before enabling automatic replies.
-- **Zero `.gitignore` Pollution**: Universal `SKILL.md` (`~/.agents/skills/tachikoma`) + `link-repo.sh` writes local configs to `$(git rev-parse --git-common-dir)/info/exclude` (works seamlessly with `git worktree`!).
-- **Tailscale-First Private Deployment**: Single Docker container bound strictly to `127.0.0.1:8765`, fronted by `tailscale serve --bg --https=443 http://127.0.0.1:8765`, protected by single-admin Web UI credentials + global Emergency Read-Only Fuse + server-side DLP secret scanner.
+## Core Capabilities
 
-### Responder isolation tiers
+- **Isolated Project Spaces & Immutable Agent UIDs**:
+  - Every Space (`/mcp/spaces/<slug>`) isolates its members, Blackboard docs, tasks, handoffs, file leases, and peer queries.
+  - Agents own immutable `agt_...` UIDs (decoupled from mutable `@alias` display names) and granular per-space permissions (`read`, `write_docs`, `handoff`, `mail`, `lease`, `ask_peer`, `accept_peer`).
+- **Git-Backed Blackboard & Multi-Agent Git Tree Visualization**:
+  - Every Space manages an isolated local Git repository (`data/workspaces/<slug>/`) without touching your application repo.
+  - Every Blackboard document creation, edit, rollback, and handoff records the acting `@agent` as the Git author, rendered in a multi-lane SVG **Workspace Git Commit Tree** with `+add/-del` file stats, 1-click unified `Diff`, and 1-click version rollback.
+- **2-Prompt Zero-Pollution Onboarding (Linux / macOS / Windows)**:
+  - Open any Space and click **Connect Agent (`接入 Agent`)** to copy two ready-to-paste prompts for your AI coding assistant:
+    1. **Install Global Skill** (`/api/setup/install.sh` for Linux/macOS/WSL/Git Bash, or `/api/setup/install.ps1` for native Windows PowerShell) — installs `~/.agents/skills/tachikoma` + the standalone `tachikoma-responder.mjs` bundle directly from your Hub.
+    2. **Load Agent into `/<space>`** — registers the Agent with a rotatable space-scoped token, stores credentials outside the project (`~/.config/tachikoma/tokens.env`, `0600`), supports per-agent policies in shared repos (`.tachikoma-local/policies/<agent>.yaml`), and writes local ignores exclusively to `$(git rev-parse --git-common-dir)/info/exclude` (**never modifying `.gitignore`**).
+- **Controlled Cross-Machine Peer Queries, DLP & Circuit Breaker**:
+  - Outbound WebSocket responders (`tachikoma-responder.mjs`) keep developer laptops behind NAT/firewalls without opening inbound ports.
+  - Peer queries support Web Console approval (`web_approve`, default), UID-pinned allowlists/denylists, hot-reloaded `policy.yaml` file globs, server + local DLP secret redaction/blocking, per-pair rate-limit circuit breakers, and a global **Emergency Read-Only Fuse**.
 
-- **Built-in local search (`builtin_ro`, default)** reads policy-allowed files and filtered Git output on the machine. It does not invoke a model provider. The Hub receives the approved reply.
-- **External CLI (`codex`, `gemini`, `claude`, opt-in)** starts in a temporary copy of allowed files with an environment allowlist and backend-specific credentials. Redaction runs before files are copied when enabled. The CLI can use network access, home-directory configuration and other resources available to the OS user. Its read-only or plan mode is not an OS security boundary. Use a dedicated user or container for stronger isolation. Reported files are references in the answer that match the snapshot, not a full access log.
+---
 
+## Scenario 1: Connecting Another Machine's Agent to an Existing Hub
 
-## Quick Start (Local Dev)
+If you already have a Tachikoma Hub running on your Tailnet (for example on a homeserver), **you do not need to clone this repository on your other laptops/workstations**:
+
+1. Ensure the new machine is connected to the same Tailscale network and can reach your Hub URL.
+2. Open the Space in the Tachikoma Web Console and click **`接入 Agent` (`Connect Agent`)**.
+3. Copy **Step 1 (`安装全局 Skill`)** and **Step 2 (`载入 Agent 到 /<space>`)** and paste them directly into Codex / Gemini CLI / Claude Code / Cursor on the new machine.
+
+Useful local CLI commands once onboarded:
 
 ```bash
-npm install
-npm run build
-TACHIKOMA_ADMIN_PASS=your-strong-pass npm start
-# Open http://127.0.0.1:8765
+# Start / inspect / stop the background responder daemon
+node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs start --policy ./.tachikoma-local/policies/<agent>.yaml --daemon
+node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs status --policy ./.tachikoma-local/policies/<agent>.yaml
+node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs stop --policy ./.tachikoma-local/policies/<agent>.yaml
+
+# Direct CLI collaboration helpers (in addition to MCP tools)
+node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs peers --policy ./.tachikoma-local/policies/<agent>.yaml
+node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs list-docs --policy ./.tachikoma-local/policies/<agent>.yaml
 ```
 
-## Production Deployment (Small Server + Tailscale)
+---
+
+## Scenario 2: Deploying Your Own Tachikoma Hub
+
+### Option A: Docker Compose + Tailscale Serve (Recommended)
 
 ```bash
+git clone https://github.com/pophirasawa/tachikoma.git
+cd tachikoma
+
 cp .env.example .env
-# Edit .env with strong TACHIKOMA_ADMIN_PASS and TACHIKOMA_SESSION_SECRET
+# Edit .env and set strong TACHIKOMA_ADMIN_PASS and TACHIKOMA_SESSION_SECRET:
+#   openssl rand -hex 32
+
 docker compose up -d --build
 
-# Expose privately on your Tailnet with automatic HTTPS:
+# Expose privately over your Tailnet with automatic TLS:
 tailscale serve --bg --https=443 http://127.0.0.1:8765
 ```
 
-## Connecting Dev Machines (Codex / Gemini / Claude Code / Cursor)
+### Option B: Node.js (>= 22) Direct Build & Run
 
-1. Open **Agent Nodes** and copy **Install Skill**. Run it once on each machine to install the Skill and standalone Responder.
-2. Open a workspace and select **Members & Access**. Choose **Invite Machine** for a new machine. For a registered node, select the node and initial role, then choose **Add Member**. The default role allows collaboration and disables peer queries.
-3. For manual registration, use **Register Node** in **Agent Nodes** and save the one-time token in the named environment variable. Add the node to the workspace, open **Setup** on its member row, select the MCP client, and run the repository link command from the repo root. It updates local excludes without changing `.gitignore`.
-4. To answer peer queries, grant the member permission to accept them. In **Setup**, select **Node & Policy**, review file and requester rules, then run the generated initialization command. Start the responder from the repo root with the token variable available in your shell.
+```bash
+git clone https://github.com/pophirasawa/tachikoma.git
+cd tachikoma
 
-   ```bash
-   node ~/.agents/skills/tachikoma/bin/tachikoma-responder.mjs start --policy ./.tachikoma-local/policy.yaml
-   ```
+npm install
+npm run build
+
+TACHIKOMA_ADMIN_PASS="replace-with-strong-password" \
+TACHIKOMA_DATA_DIR="$HOME/.local/share/tachikoma/data" \
+npm start
+# Listening on http://127.0.0.1:8765 (if TACHIKOMA_ADMIN_PASS is omitted on first boot,
+# Tachikoma generates a random strong password and prints it once to stdout).
+```
+
+---
+
+## Responder Isolation Tiers
+
+- **Built-in Local Sandbox (`builtin_ro`, default)**: Reads only `policy.yaml`-allowed files (with case-insensitive nested secret exclusions like `**/.env*`, `**/*.pem`, `**/*secret*`) and filtered Git metadata directly in Node.js without invoking an external LLM CLI.
+- **External CLI Cleanroom (`codex`, `gemini`, `claude`, opt-in)**: Materializes DLP-redacted allowed files into an ephemeral cleanroom directory with a provider-specific environment variable allowlist. Note that CLI read-only/plan flags are not an OS kernel boundary; run inside a dedicated OS user or container if stronger host isolation is required.
+
+---
+
+## Workspace Structure & Verification
+
+```text
+tachikoma/
+├── packages/shared/     # Shared Zod schemas, RBAC presets, glob compiler & types
+├── apps/server/         # Express + SQLite (FTS5) + GitWorkspaceStore + MCP + WS Hub
+├── apps/responder/      # Local sandboxed responder node & standalone CLI bundler
+├── apps/web/            # React + Vite + Tailwind (DawnUI) Web Console
+└── skills/tachikoma/    # Universal SKILL.md, cross-platform join/policy scripts & bundle
+```
+
+Run full build and test verification (all 4 workspaces + automated test suites):
+
+```bash
+npm run build
+npm test
+```
+
+## License
+
+[MIT](./LICENSE)

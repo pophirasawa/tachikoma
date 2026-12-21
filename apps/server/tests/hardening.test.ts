@@ -1028,3 +1028,26 @@ test("workspace git tree log tracks per-agent authorship, parents, HEAD refs, an
   assert.equal(docHistory.commits[1]?.files?.[0]?.status, "A");
   assert.ok((docHistory.commits[1]?.files?.[0]?.additions ?? 0) >= 3);
 });
+
+test("omitting TACHIKOMA_ADMIN_PASS generates unique high-entropy passwords and flags initial DB seeding", async (t) => {
+  const savedEnv = process.env.TACHIKOMA_ADMIN_PASS;
+  delete process.env.TACHIKOMA_ADMIN_PASS;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tachi-genpass-"));
+  t.after(() => {
+    if (savedEnv !== undefined) process.env.TACHIKOMA_ADMIN_PASS = savedEnv;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const first = createTachikomaApp({ dataDir: dir });
+  assert.equal(first.config.generatedAdminPassword, true);
+  assert.equal(first.seededInitialAdmin, true);
+  assert.ok(first.config.adminPassword.length >= 20);
+  const generatedPass = first.config.adminPassword;
+  await first.close();
+
+  const second = createTachikomaApp({ dataDir: dir });
+  assert.equal(second.config.generatedAdminPassword, true);
+  assert.equal(second.seededInitialAdmin, false);
+  assert.notEqual(second.config.adminPassword, generatedPass);
+  await second.close();
+});
