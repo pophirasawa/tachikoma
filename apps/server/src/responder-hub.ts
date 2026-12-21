@@ -50,6 +50,7 @@ export class ResponderHub {
   private readonly wss: WebSocketServer;
   private readonly connections = new Map<string, OnlineResponder>();
   private readonly pending = new Map<string, PendingQuery>();
+  private readonly lastConnectedAudit = new Map<string, { atMs: number; signature: string }>();
   private readonly heartbeatTimer: NodeJS.Timeout;
 
   constructor(
@@ -184,6 +185,11 @@ export class ResponderHub {
 
   disconnectAgent(agentUid: string, reason = "Agent credentials revoked or rotated"): number {
     let count = 0;
+    for (const key of [...this.lastConnectedAudit.keys()]) {
+      if (key.endsWith(`::${agentUid}`)) {
+        this.lastConnectedAudit.delete(key);
+      }
+    }
     for (const [key, conn] of [...this.connections.entries()]) {
       if (conn.agentUid === agentUid) {
         this.evictConnection(key, conn, reason);
@@ -199,6 +205,7 @@ export class ResponderHub {
     reason = "Space binding updated"
   ): boolean {
     const key = this.connKey(spaceSlug, agentUid);
+    this.lastConnectedAudit.delete(key);
     const conn = this.connections.get(key);
     if (!conn) return false;
     this.evictConnection(key, conn, reason);
@@ -207,6 +214,11 @@ export class ResponderHub {
 
   disconnectSpace(spaceSlug: string, reason = "Workspace deleted"): number {
     let count = 0;
+    for (const key of [...this.lastConnectedAudit.keys()]) {
+      if (key.startsWith(`${spaceSlug}::`)) {
+        this.lastConnectedAudit.delete(key);
+      }
+    }
     for (const [key, conn] of [...this.connections.entries()]) {
       if (conn.spaceSlug === spaceSlug) {
         this.evictConnection(key, conn, reason);
@@ -385,13 +397,19 @@ export class ResponderHub {
           };
           ws.send(JSON.stringify(welcome));
 
-          logAudit(this.db, {
-            spaceSlug: msg.space,
-            agentName: row.name,
-            action: "responder.connected",
-            outcome: "ok",
-            detail: { mode: msg.mode, reply_mode: msg.reply_mode, backend: msg.backend },
-          });
+          const auditSig = `${msg.mode}|${msg.reply_mode}|${msg.backend}|${msg.version ?? ""}`;
+          const nowMs = Date.now();
+          const prevAudit = this.lastConnectedAudit.get(boundKey);
+          if (!prevAudit || prevAudit.signature !== auditSig || nowMs - prevAudit.atMs >= 15_000) {
+            this.lastConnectedAudit.set(boundKey, { atMs: nowMs, signature: auditSig });
+            logAudit(this.db, {
+              spaceSlug: msg.space,
+              agentName: row.name,
+              action: "responder.connected",
+              outcome: "ok",
+              detail: { mode: msg.mode, reply_mode: msg.reply_mode, backend: msg.backend },
+            });
+          }
           this.onEvent("responder_status", {
             space: msg.space,
             agent: row.name,

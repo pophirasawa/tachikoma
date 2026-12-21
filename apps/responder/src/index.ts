@@ -24,7 +24,97 @@ declare const __TACHIKOMA_VERSION__: string | undefined;
 const RESPONDER_VERSION =
   typeof __TACHIKOMA_VERSION__ === "string" && __TACHIKOMA_VERSION__
     ? __TACHIKOMA_VERSION__
-    : "1.1.0";
+    : "1.1.2";
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function withFileLock<T>(
+  lockPath: string,
+  fn: () => Promise<T>,
+  opts: { timeoutMs?: number; staleMs?: number } = {}
+): Promise<T> {
+  const timeoutMs = opts.timeoutMs ?? 25_000;
+  const staleMs = opts.staleMs ?? 60_000;
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+  const deadline = Date.now() + timeoutMs;
+
+  while (true) {
+    try {
+      const fd = fs.openSync(lockPath, "wx", 0o600);
+      try {
+        fs.writeFileSync(
+          fd,
+          JSON.stringify({ pid: process.pid, created_at: Date.now() }) + "\n",
+          "utf8"
+        );
+      } finally {
+        fs.closeSync(fd);
+      }
+      break;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "EEXIST") throw err;
+
+      let removeStale = false;
+      try {
+        const stat = fs.statSync(lockPath);
+        if (Date.now() - stat.mtimeMs > staleMs) {
+          removeStale = true;
+        } else {
+          const raw = JSON.parse(fs.readFileSync(lockPath, "utf8")) as {
+            pid?: number;
+          };
+          if (typeof raw.pid === "number" && raw.pid > 0 && !isPidAlive(raw.pid)) {
+            removeStale = true;
+          }
+        }
+      } catch {
+        // Lock disappeared or is mid-write; retry next tick
+      }
+
+      if (removeStale) {
+        try {
+          fs.rmSync(lockPath, { force: true });
+          continue;
+        } catch {
+          // ignore
+        }
+      }
+
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for file lock: ${lockPath}`);
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+
+  try {
+    return await fn();
+  } finally {
+    try {
+      if (fs.existsSync(lockPath)) {
+        const raw = JSON.parse(fs.readFileSync(lockPath, "utf8")) as { pid?: number };
+        if (!raw.pid || raw.pid === process.pid) {
+          fs.rmSync(lockPath, { force: true });
+        }
+      }
+    } catch {
+      try {
+        fs.rmSync(lockPath, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
 
 export function computeCanonicalBundleSha256(files: Record<string, string>): string {
   const canonical = Object.keys(files)
@@ -271,133 +361,156 @@ export async function updateSkillBundle(opts: SkillUpdateOptions = {}): Promise<
     };
   }
 
-  const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), "tachikoma-skill-upd-"));
-  try {
-    for (const rel of SKILL_MANIFEST_FILES) {
-      const dest = path.join(stageDir, rel);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      const res = await fetch(candidate.fileUrl(rel), {
-        signal: AbortSignal.timeout(15000),
-      });
-      if (!res.ok) {
-        throw new Error(`Failed downloading ${rel} from ${candidate.label}: HTTP ${res.status}`);
+  const lockPath = `${path.resolve(targetDir)}.update.lock`;
+  return withFileLock(
+    lockPath,
+    async () => {
+      const freshLocal = readLocalSkillManifest(targetDir);
+      if (freshLocal.bundle_sha256 && freshLocal.bundle_sha256 === manifest.bundle_sha256) {
+        return {
+          updated: false,
+          upToDate: true,
+          sourceUsed: candidate.kind,
+          localVersion: freshLocal.version,
+          remoteVersion: manifest.version,
+          localSha256: freshLocal.bundle_sha256,
+          remoteSha256: manifest.bundle_sha256,
+          targetDir,
+          responderBin,
+          restartedDaemons: 0,
+        };
       }
-      const buf = Buffer.from(await res.arrayBuffer());
-      const actualSha = crypto.createHash("sha256").update(buf).digest("hex");
-      if (actualSha !== manifest.files[rel]) {
-        throw new Error(
-          `SHA-256 integrity check failed for ${rel} (expected ${manifest.files[rel].slice(0, 12)}, got ${actualSha.slice(0, 12)})`
+
+      const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), "tachikoma-skill-upd-"));
+      try {
+        for (const rel of SKILL_MANIFEST_FILES) {
+          const dest = path.join(stageDir, rel);
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          const res = await fetch(candidate.fileUrl(rel), {
+            signal: AbortSignal.timeout(15000),
+          });
+          if (!res.ok) {
+            throw new Error(`Failed downloading ${rel} from ${candidate.label}: HTTP ${res.status}`);
+          }
+          const buf = Buffer.from(await res.arrayBuffer());
+          const actualSha = crypto.createHash("sha256").update(buf).digest("hex");
+          if (actualSha !== manifest.files[rel]) {
+            throw new Error(
+              `SHA-256 integrity check failed for ${rel} (expected ${manifest.files[rel].slice(0, 12)}, got ${actualSha.slice(0, 12)})`
+            );
+          }
+          const mode = rel.endsWith(".sh") || rel.endsWith(".mjs") ? 0o755 : 0o644;
+          fs.writeFileSync(dest, buf, { mode });
+          if (process.platform !== "win32") {
+            fs.chmodSync(dest, mode);
+          }
+        }
+
+        // Smoke-test staged responder executable before replacing the live installation
+        execFileSync(process.execPath, [path.join(stageDir, "bin", "tachikoma-responder.mjs"), "--help"], {
+          stdio: "pipe",
+          timeout: 8000,
+          windowsHide: true,
+        });
+
+        fs.writeFileSync(
+          path.join(stageDir, "version.json"),
+          JSON.stringify(manifest, null, 2) + "\n",
+          "utf8"
         );
-      }
-      const mode = rel.endsWith(".sh") || rel.endsWith(".mjs") ? 0o755 : 0o644;
-      fs.writeFileSync(dest, buf, { mode });
-      if (process.platform !== "win32") {
-        fs.chmodSync(dest, mode);
-      }
-    }
 
-    // Smoke-test staged responder executable before replacing the live installation
-    execFileSync(process.execPath, [path.join(stageDir, "bin", "tachikoma-responder.mjs"), "--help"], {
-      stdio: "pipe",
-      timeout: 8000,
-      windowsHide: true,
-    });
+        fs.mkdirSync(path.join(targetDir, "bin"), { recursive: true });
+        fs.mkdirSync(path.join(targetDir, "scripts"), { recursive: true });
+        for (const rel of [...SKILL_MANIFEST_FILES, "version.json"] as const) {
+          const src = path.join(stageDir, rel);
+          const dst = path.join(targetDir, rel);
+          const tmpDst = `${dst}.tmp.${process.pid}`;
+          fs.copyFileSync(src, tmpDst);
+          if (process.platform !== "win32" && (rel.endsWith(".sh") || rel.endsWith(".mjs"))) {
+            fs.chmodSync(tmpDst, 0o755);
+          }
+          fs.renameSync(tmpDst, dst);
+        }
 
-    fs.writeFileSync(
-      path.join(stageDir, "version.json"),
-      JSON.stringify(manifest, null, 2) + "\n",
-      "utf8"
-    );
-
-    fs.mkdirSync(path.join(targetDir, "bin"), { recursive: true });
-    fs.mkdirSync(path.join(targetDir, "scripts"), { recursive: true });
-    for (const rel of [...SKILL_MANIFEST_FILES, "version.json"] as const) {
-      const src = path.join(stageDir, rel);
-      const dst = path.join(targetDir, rel);
-      const tmpDst = `${dst}.tmp.${process.pid}`;
-      fs.copyFileSync(src, tmpDst);
-      if (process.platform !== "win32" && (rel.endsWith(".sh") || rel.endsWith(".mjs"))) {
-        fs.chmodSync(tmpDst, 0o755);
-      }
-      fs.renameSync(tmpDst, dst);
-    }
-
-    if (!opts.skipClientLinks && !opts.targetDir && !process.env.TACHIKOMA_SKILL_DIR) {
-      const baseHome = process.env.TACHIKOMA_HOME || os.homedir();
-      for (const relDir of [".codex/skills", ".gemini/skills", ".claude/skills", ".cursor/skills"]) {
-        const parentDir = path.join(baseHome, relDir);
-        const linkPath = path.join(parentDir, "tachikoma");
-        try {
-          fs.mkdirSync(parentDir, { recursive: true });
-          if (process.platform === "win32") {
-            fs.rmSync(linkPath, { recursive: true, force: true });
-            fs.cpSync(targetDir, linkPath, { recursive: true });
-          } else {
+        if (!opts.skipClientLinks && !opts.targetDir && !process.env.TACHIKOMA_SKILL_DIR) {
+          const baseHome = process.env.TACHIKOMA_HOME || os.homedir();
+          for (const relDir of [".codex/skills", ".gemini/skills", ".claude/skills", ".cursor/skills"]) {
+            const parentDir = path.join(baseHome, relDir);
+            const linkPath = path.join(parentDir, "tachikoma");
             try {
-              if (fs.existsSync(linkPath) && !fs.lstatSync(linkPath).isSymbolicLink()) {
+              fs.mkdirSync(parentDir, { recursive: true });
+              if (process.platform === "win32") {
                 fs.rmSync(linkPath, { recursive: true, force: true });
+                fs.cpSync(targetDir, linkPath, { recursive: true });
+              } else {
+                try {
+                  if (fs.existsSync(linkPath) && !fs.lstatSync(linkPath).isSymbolicLink()) {
+                    fs.rmSync(linkPath, { recursive: true, force: true });
+                  }
+                } catch {
+                  // ignore
+                }
+                if (fs.existsSync(linkPath) || fs.lstatSync(linkPath, { throwIfNoEntry: false })) {
+                  fs.rmSync(linkPath, { recursive: true, force: true });
+                }
+                fs.symlinkSync(targetDir, linkPath, "dir");
               }
             } catch {
-              // ignore
+              // Best-effort per client directory
             }
-            if (fs.existsSync(linkPath) || fs.lstatSync(linkPath, { throwIfNoEntry: false })) {
-              fs.rmSync(linkPath, { recursive: true, force: true });
-            }
-            fs.symlinkSync(targetDir, linkPath, "dir");
           }
-        } catch {
-          // Best-effort per client directory
+        }
+      } finally {
+        fs.rmSync(stageDir, { recursive: true, force: true });
+      }
+
+      let restartedDaemons = 0;
+      if (opts.restartDaemons !== false) {
+        const running = readDaemonRecords().filter((r) => r.pid !== process.pid);
+        for (const rec of running) {
+          if (!fs.existsSync(rec.policy_path)) continue;
+          try {
+            await stopDaemonRecord(rec);
+            execFileSync(
+              process.execPath,
+              [responderBin, "start", "--policy", rec.policy_path, "--daemon"],
+              {
+                stdio: "pipe",
+                timeout: 10000,
+                windowsHide: true,
+                env: {
+                  ...process.env,
+                  TACHIKOMA_DAEMON_CHILD: "",
+                  TACHIKOMA_LAST_AUTO_UPDATE_SHA: manifest.bundle_sha256,
+                },
+              }
+            );
+            restartedDaemons++;
+          } catch (err) {
+            if (!opts.quiet) {
+              console.warn(
+                `[tachikoma] Warning: failed to restart daemon for ${rec.policy_path}: ${err instanceof Error ? err.message : err}`
+              );
+            }
+          }
         }
       }
-    }
-  } finally {
-    fs.rmSync(stageDir, { recursive: true, force: true });
-  }
 
-  let restartedDaemons = 0;
-  if (opts.restartDaemons !== false) {
-    const running = readDaemonRecords().filter((r) => r.pid !== process.pid);
-    for (const rec of running) {
-      if (!fs.existsSync(rec.policy_path)) continue;
-      try {
-        await stopDaemonRecord(rec);
-        execFileSync(
-          process.execPath,
-          [responderBin, "start", "--policy", rec.policy_path, "--daemon"],
-          {
-            stdio: "pipe",
-            timeout: 10000,
-            windowsHide: true,
-            env: {
-              ...process.env,
-              TACHIKOMA_DAEMON_CHILD: "",
-              TACHIKOMA_LAST_AUTO_UPDATE_SHA: manifest.bundle_sha256,
-            },
-          }
-        );
-        restartedDaemons++;
-      } catch (err) {
-        if (!opts.quiet) {
-          console.warn(
-            `[tachikoma] Warning: failed to restart daemon for ${rec.policy_path}: ${err instanceof Error ? err.message : err}`
-          );
-        }
-      }
-    }
-  }
-
-  return {
-    updated: true,
-    upToDate: false,
-    sourceUsed: candidate.kind,
-    localVersion: local.version,
-    remoteVersion: manifest.version,
-    localSha256: local.bundle_sha256,
-    remoteSha256: manifest.bundle_sha256,
-    targetDir,
-    responderBin,
-    restartedDaemons,
-  };
+      return {
+        updated: true,
+        upToDate: false,
+        sourceUsed: candidate.kind,
+        localVersion: freshLocal.version,
+        remoteVersion: manifest.version,
+        localSha256: freshLocal.bundle_sha256,
+        remoteSha256: manifest.bundle_sha256,
+        targetDir,
+        responderBin,
+        restartedDaemons,
+      };
+    },
+    { timeoutMs: 30_000, staleMs: 90_000 }
+  );
 }
 
 // Policy edits use the same bundled YAML decoder and field types as the daemon.
@@ -577,16 +690,6 @@ function daemonKeyForPolicy(policyPath: string): { realPath: string; key: string
   const realPath = fs.existsSync(policyPath) ? fs.realpathSync(policyPath) : path.resolve(policyPath);
   const key = crypto.createHash("sha256").update(realPath).digest("hex").slice(0, 16);
   return { realPath, key };
-}
-
-function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function readDaemonRecords(): DaemonRecord[] {
@@ -1020,50 +1123,57 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
 
   // Background daemon launch mode (`--daemon` or `--bg`)
   if ((flags.daemon === "true" || flags.bg === "true") && process.env.TACHIKOMA_DAEMON_CHILD !== "1") {
-    const existing = readDaemonRecords().find((r) => r.key === key);
-    if (existing) {
-      if (flags.restart === "true") {
-        await stopDaemonRecord(existing);
-      } else {
+    const daemonLockFile = path.join(daemonsDir, `${key}.lock`);
+    await withFileLock(
+      daemonLockFile,
+      async () => {
+        const existing = readDaemonRecords().find((r) => r.key === key);
+        if (existing) {
+          if (flags.restart === "true") {
+            await stopDaemonRecord(existing);
+          } else {
+            console.log(
+              `[tachikoma-responder] Already running in background (PID ${existing.pid}, space=${existing.space}, log=${existing.log_path}).`
+            );
+            return;
+          }
+        }
+
+        const safeSpace = reloader.policy.space.replace(/[^a-z0-9_-]/gi, "_");
+        const logPath = path.join(logsDir, `${safeSpace}-${key.slice(0, 6)}.log`);
+        const logFd = fs.openSync(logPath, "a", 0o600);
+        const selfScript = fs.realpathSync(fileURLToPath(import.meta.url));
+        const child = spawn(process.execPath, [selfScript, "start", "--policy", realPath], {
+          detached: true,
+          windowsHide: true,
+          stdio: ["ignore", logFd, logFd],
+          env: { ...process.env, TACHIKOMA_DAEMON_CHILD: "1" },
+        });
+        fs.closeSync(logFd);
+        child.unref();
+
+        const pid = child.pid ?? 0;
+        await new Promise((r) => setTimeout(r, 350));
+        if (!isPidAlive(pid)) {
+          console.error(`[tachikoma-responder] Background daemon failed to start. Check log: ${logPath}`);
+          process.exit(1);
+        }
+
+        const rec: DaemonRecord = {
+          key,
+          pid,
+          policy_path: realPath,
+          space: reloader.policy.space,
+          server_url: reloader.policy.server_url,
+          started_at: new Date().toISOString(),
+          log_path: logPath,
+        };
+        fs.writeFileSync(recordFile, JSON.stringify(rec, null, 2) + "\n", { mode: 0o600 });
         console.log(
-          `[tachikoma-responder] Already running in background (PID ${existing.pid}, space=${existing.space}, log=${existing.log_path}).`
+          `[tachikoma-responder] Started in background (PID ${pid}, space=${rec.space}).\n  Policy: ${realPath} (hot-reload enabled)\n  Log:    ${logPath}`
         );
-        return;
-      }
-    }
-
-    const safeSpace = reloader.policy.space.replace(/[^a-z0-9_-]/gi, "_");
-    const logPath = path.join(logsDir, `${safeSpace}-${key.slice(0, 6)}.log`);
-    const logFd = fs.openSync(logPath, "a", 0o600);
-    const selfScript = fs.realpathSync(fileURLToPath(import.meta.url));
-    const child = spawn(process.execPath, [selfScript, "start", "--policy", realPath], {
-      detached: true,
-      windowsHide: true,
-      stdio: ["ignore", logFd, logFd],
-      env: { ...process.env, TACHIKOMA_DAEMON_CHILD: "1" },
-    });
-    fs.closeSync(logFd);
-    child.unref();
-
-    const pid = child.pid ?? 0;
-    await new Promise((r) => setTimeout(r, 350));
-    if (!isPidAlive(pid)) {
-      console.error(`[tachikoma-responder] Background daemon failed to start. Check log: ${logPath}`);
-      process.exit(1);
-    }
-
-    const rec: DaemonRecord = {
-      key,
-      pid,
-      policy_path: realPath,
-      space: reloader.policy.space,
-      server_url: reloader.policy.server_url,
-      started_at: new Date().toISOString(),
-      log_path: logPath,
-    };
-    fs.writeFileSync(recordFile, JSON.stringify(rec, null, 2) + "\n", { mode: 0o600 });
-    console.log(
-      `[tachikoma-responder] Started in background (PID ${pid}, space=${rec.space}).\n  Policy: ${realPath} (hot-reload enabled)\n  Log:    ${logPath}`
+      },
+      { timeoutMs: 15_000, staleMs: 30_000 }
     );
     return;
   }
@@ -1079,10 +1189,24 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
   let activeWs: WebSocket | null = null;
   let reconnectTimer: NodeJS.Timeout | null = null;
   let shuttingDown = false;
+  let localPolicyReconnect = false;
+  const startupManifest = readLocalSkillManifest();
+
+  const isSupersededLocalDaemon = (): boolean => {
+    if (process.env.TACHIKOMA_DAEMON_CHILD !== "1") return false;
+    try {
+      if (!fs.existsSync(recordFile)) return false;
+      const rec = JSON.parse(fs.readFileSync(recordFile, "utf8")) as DaemonRecord;
+      return Boolean(rec.pid && rec.pid !== process.pid && isPidAlive(rec.pid));
+    } catch {
+      return false;
+    }
+  };
 
   const sendHello = (ws: WebSocket, p: ResponderPolicy) => {
     if (ws.readyState !== WebSocket.OPEN) return;
-    const manifest = readLocalSkillManifest();
+    const manifest =
+      process.env.TACHIKOMA_DAEMON_CHILD === "1" ? startupManifest : readLocalSkillManifest();
     ws.send(
       JSON.stringify({
         type: "hello",
@@ -1113,8 +1237,9 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
       }
       if (attemptedAutoUpdates.has(cleanTarget)) return;
     }
-    const localManifest = readLocalSkillManifest();
-    if (localManifest.bundle_sha256 === cleanTarget) return;
+    const currentManifest =
+      process.env.TACHIKOMA_DAEMON_CHILD === "1" ? startupManifest : readLocalSkillManifest();
+    if (currentManifest.bundle_sha256 === cleanTarget) return;
 
     attemptedAutoUpdates.add(cleanTarget);
     updateInProgress = true;
@@ -1122,7 +1247,7 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
       while (queryInFlight && !shuttingDown) {
         await new Promise((r) => setTimeout(r, 200));
       }
-      if (shuttingDown) return;
+      if (shuttingDown || isSupersededLocalDaemon()) return;
 
       console.log(
         `[tachikoma-responder] New verified Skill bundle detected on Hub (${cleanTarget.slice(0, 12)}); self-updating...`
@@ -1134,12 +1259,22 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
         restartDaemons: false,
         quiet: true,
       });
-      if (!res.updated) return;
+      if (shuttingDown || isSupersededLocalDaemon()) return;
 
-      console.log(
-        `[tachikoma-responder] Updated Skill to v${res.remoteVersion} (${res.remoteSha256.slice(0, 12)}).`
-      );
+      const needsDaemonHandoff =
+        res.updated ||
+        (res.upToDate &&
+          res.remoteSha256 === cleanTarget &&
+          startupManifest.bundle_sha256 !== cleanTarget);
+      if (!needsDaemonHandoff) return;
+
+      if (res.updated) {
+        console.log(
+          `[tachikoma-responder] Updated Skill to v${res.remoteVersion} (${res.remoteSha256.slice(0, 12)}).`
+        );
+      }
       if (process.env.TACHIKOMA_DAEMON_CHILD === "1") {
+        if (isSupersededLocalDaemon()) return;
         console.log(`[tachikoma-responder] Handing off background daemon to updated binary...`);
         const helper = spawn(
           process.execPath,
@@ -1190,10 +1325,11 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
       }
       token = nextToken;
       if (activeWs) {
+        localPolicyReconnect = true;
         try {
-          activeWs.close(4000, "Policy target changed; reconnecting");
+          activeWs.close(4001, "Policy target changed; reconnecting");
         } catch {
-          // ignore
+          localPolicyReconnect = false;
         }
       }
       return;
@@ -1221,7 +1357,10 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
     } catch {
       // ignore
     }
-    if (activeWs) {
+    if (
+      activeWs &&
+      (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING)
+    ) {
       try {
         activeWs.close(1000, "Responder stopping");
       } catch {
@@ -1235,6 +1374,13 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
 
   const connect = () => {
     if (shuttingDown) return;
+    if (isSupersededLocalDaemon()) {
+      console.log(
+        `[tachikoma-responder] Another local daemon PID now owns ${recordFile}; exiting duplicate instance.`
+      );
+      cleanupAndExit();
+      return;
+    }
     const curPolicy = reloader.policy;
     const wsUrl = computeWsUrl(curPolicy);
     console.log(
@@ -1246,7 +1392,6 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
     activeWs = ws;
 
     ws.on("open", () => {
-      backoffMs = 1500;
       sendHello(ws, reloader.policy);
     });
 
@@ -1259,6 +1404,7 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
       }
 
       if (msg.type === "welcome") {
+        backoffMs = 1500;
         console.log(
           `[tachikoma-responder] Online as '${msg.agent_name}'${msg.agent_uid ? ` (${msg.agent_uid})` : ""} in space '${msg.space}' (reply_mode=${reloader.policy.reply_mode}, hot-reload=on).`
         );
@@ -1343,8 +1489,22 @@ async function runStartCommand(flags: Record<string, string>): Promise<void> {
 
     ws.on("close", (code, reason) => {
       if (shuttingDown) return;
+      if (activeWs && activeWs !== ws) return;
+      const reasonText = reason.toString();
+      if (localPolicyReconnect) {
+        localPolicyReconnect = false;
+        reconnectTimer = setTimeout(connect, 150);
+        return;
+      }
+      if (code === 4000 || isSupersededLocalDaemon()) {
+        console.log(
+          `[tachikoma-responder] Superseded by a newer responder connection (${code}${reasonText ? ` ${reasonText}` : ""}); exiting duplicate instance.`
+        );
+        cleanupAndExit();
+        return;
+      }
       console.log(
-        `[tachikoma-responder] Disconnected (${code} ${reason.toString()}). Reconnecting in ${backoffMs}ms...`
+        `[tachikoma-responder] Disconnected (${code}${reasonText ? ` ${reasonText}` : ""}). Reconnecting in ${backoffMs}ms...`
       );
       reconnectTimer = setTimeout(connect, backoffMs);
       backoffMs = Math.min(backoffMs * 2, 30_000);

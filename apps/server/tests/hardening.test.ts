@@ -1293,3 +1293,174 @@ test("policy schema defaults filesystem on fresh join, trailing-slash directory 
     }
   }
 });
+
+test("superseded responder process exits cleanly on 4000 without ping-ponging, audit deduplicates rapid flapping, and concurrent skill updates serialize via lock", async (t) => {
+  const { server, db, receiver, connect, grantDev } = await hub(t);
+  await grantDev(receiver.agent.id);
+
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const serverUrl = `http://127.0.0.1:${addr.port}`;
+
+  // 1. Launch a real responder process and verify it exits cleanly (code 0) when superseded by a newer connection (4000)
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "tachi-duel-home-"));
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "tachi-duel-repo-"));
+  t.after(() => {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    fs.rmSync(tmpRepo, { recursive: true, force: true });
+  });
+
+  const policyPath = path.join(tmpRepo, "policy.yaml");
+  fs.writeFileSync(
+    policyPath,
+    [
+      `version: 1`,
+      `server_url: "${serverUrl}"`,
+      `space: "alpha"`,
+      `agent_token_env: "${receiver.env_var}"`,
+      `repo_root: "${tmpRepo.replace(/\\/g, "/")}"`,
+      `mode: "read_only"`,
+      `reply_mode: "web_approve"`,
+      `backend: "builtin_ro"`,
+      `auto_update: false`,
+      `notify_desktop: false`,
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  const bundledResponder = path.resolve(
+    process.cwd(),
+    "../../skills/tachikoma/bin/tachikoma-responder.mjs"
+  );
+  const { spawn: spawnChild } = await import("node:child_process");
+  const child = spawnChild(process.execPath, [bundledResponder, "start", "--policy", policyPath], {
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    env: {
+      ...process.env,
+      TACHIKOMA_HOME: tmpHome,
+      TACHIKOMA_NO_AUTO_UPDATE: "1",
+      [receiver.env_var]: receiver.token,
+    },
+  });
+  t.after(() => {
+    if (child.exitCode === null) child.kill("SIGKILL");
+  });
+
+  let stdoutBuf = "";
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`Responder failed to come online in time. Output: ${stdoutBuf}`)),
+      5000
+    );
+    child.stdout.on("data", (chunk) => {
+      stdoutBuf += chunk.toString("utf8");
+      if (stdoutBuf.includes("Online as")) {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Responder exited prematurely with code ${code}: ${stdoutBuf}`));
+    });
+  });
+
+  // Connect a newer responder socket for the exact same (space, agent_uid)
+  const exitPromise = once(child, "exit", { signal: AbortSignal.timeout(4000) });
+  const wsNewer = await connect("web_approve");
+  const [exitCode] = await exitPromise;
+  assert.equal(exitCode, 0);
+  assert.ok(stdoutBuf.includes("Superseded by a newer responder connection (4000"));
+
+  // Wait beyond the 1.5s reconnect timer to confirm the old process is dead and wsNewer was NOT kicked off
+  await new Promise((r) => setTimeout(r, 1700));
+  assert.equal(wsNewer.readyState, WebSocket.OPEN);
+
+  // 2. Rapid identical reconnects within 15s do not flood audit_logs with duplicate responder.connected rows
+  const countConnectedAudits = () =>
+    Number(
+      db
+        .prepare(
+          `SELECT COUNT(*) FROM audit_logs WHERE space_slug = 'alpha' AND agent_name = ? AND action = 'responder.connected'`
+        )
+        .pluck()
+        .get(receiver.agent.name)
+    );
+  const beforeFlapCount = countConnectedAudits();
+  for (let i = 0; i < 3; i++) {
+    const flap = new WebSocket(`ws://127.0.0.1:${addr.port}/ws/responder`, {
+      headers: { Authorization: `Bearer ${receiver.token}` },
+    });
+    await once(flap, "open");
+    const welcomed = once(flap, "message");
+    flap.send(
+      JSON.stringify({
+        type: "hello",
+        space: "alpha",
+        mode: "read_only",
+        reply_mode: "web_approve",
+        backend: "builtin_ro",
+      })
+    );
+    await welcomed;
+    wsNewer.close();
+    if (i === 2) {
+      flap.close();
+    }
+  }
+  assert.equal(countConnectedAudits(), beforeFlapCount);
+
+  // Changing version (e.g. upgrade to 1.1.2) logs responder.connected immediately
+  const upgradedWs = new WebSocket(`ws://127.0.0.1:${addr.port}/ws/responder`, {
+    headers: { Authorization: `Bearer ${receiver.token}` },
+  });
+  t.after(() => upgradedWs.close());
+  await once(upgradedWs, "open");
+  const welcomeUpgraded = once(upgradedWs, "message");
+  upgradedWs.send(
+    JSON.stringify({
+      type: "hello",
+      space: "alpha",
+      mode: "read_only",
+      reply_mode: "web_approve",
+      backend: "builtin_ro",
+      version: "1.1.2",
+    })
+  );
+  await welcomeUpgraded;
+  assert.equal(countConnectedAudits(), beforeFlapCount + 1);
+
+  // 3. Concurrent updateSkillBundle calls serialize on targetDir.update.lock so only one installs and waiters short-circuit
+  const { updateSkillBundle } = await import("../../responder/src/index.js");
+  const skillTarget = path.join(tmpHome, "concurrent-skill");
+  const results = await Promise.all([
+    updateSkillBundle({
+      source: "hub",
+      hubUrl: serverUrl,
+      targetDir: skillTarget,
+      restartDaemons: false,
+      skipClientLinks: true,
+      quiet: true,
+    }),
+    updateSkillBundle({
+      source: "hub",
+      hubUrl: serverUrl,
+      targetDir: skillTarget,
+      restartDaemons: false,
+      skipClientLinks: true,
+      quiet: true,
+    }),
+    updateSkillBundle({
+      source: "hub",
+      hubUrl: serverUrl,
+      targetDir: skillTarget,
+      restartDaemons: false,
+      skipClientLinks: true,
+      quiet: true,
+    }),
+  ]);
+  assert.equal(results.filter((r) => r.updated).length, 1);
+  assert.equal(results.filter((r) => !r.updated && r.upToDate).length, 2);
+  assert.equal(fs.existsSync(`${path.resolve(skillTarget)}.update.lock`), false);
+});
