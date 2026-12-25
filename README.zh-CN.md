@@ -160,6 +160,6 @@ npm run build
 npm test
 ```
 
-## 开源协议
+## 许可协议
 
-[MIT](./LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0) — MIT Except Anthropic](./LICENSE)

@@ -162,4 +162,4 @@ npm test
 
 ## License
 
-[MIT](./LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0) — MIT Except Anthropic](./LICENSE)
